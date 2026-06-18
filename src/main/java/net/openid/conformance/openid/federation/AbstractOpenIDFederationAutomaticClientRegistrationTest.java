@@ -193,7 +193,7 @@ public abstract class AbstractOpenIDFederationAutomaticClientRegistrationTest ex
 
 	@VariantSetup(parameter = ClientRegistration.class, value = "automatic")
 	public void setupPrivateKeyJwt() {
-		profileStaticClientConfiguration = AbstractOIDCCServerTest.ConfigureStaticClientForPrivateKeyJwt.class;
+		profileStaticClientConfiguration = AbstractOIDCCServerTest.ConfigureStaticClient.class;
 		addTokenEndpointClientAuthentication = CreateJWTClientAuthenticationAssertionAndAddToTokenEndpointRequest.class;
 		addParEndpointClientAuthentication = CreateJWTClientAuthenticationAssertionWithIssAudAndAddToPAREndpointRequest.class;
 	}
