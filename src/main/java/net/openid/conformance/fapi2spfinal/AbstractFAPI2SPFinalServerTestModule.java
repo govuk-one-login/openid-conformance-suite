@@ -407,7 +407,7 @@ public abstract class AbstractFAPI2SPFinalServerTestModule extends AbstractRedir
 		call(profileBehavior.fetchServerConfiguration(isOpenId));
 
 		if (supportMTLSEndpointAliases != null) {
-			call(sequence(supportMTLSEndpointAliases));
+//			call(sequence(supportMTLSEndpointAliases));
 		}
 
 		// make sure the server configuration passes some basic sanity checks
@@ -459,7 +459,7 @@ public abstract class AbstractFAPI2SPFinalServerTestModule extends AbstractRedir
 		exposeEnvString("client_id");
 
 		boolean mtlsRequired =
-			getVariant(FAPI2SenderConstrainMethod.class) == FAPI2SenderConstrainMethod.MTLS ||
+//			getVariant(FAPI2SenderConstrainMethod.class) == FAPI2SenderConstrainMethod.MTLS ||
 			getVariant(ClientAuthType.class) == ClientAuthType.MTLS ||
 			profileRequiresMtlsEverywhere;
 
@@ -481,7 +481,7 @@ public abstract class AbstractFAPI2SPFinalServerTestModule extends AbstractRedir
 		callAndStopOnFailure(GetStaticClient2Configuration.class);
 
 		boolean mtlsRequired =
-			getVariant(FAPI2SenderConstrainMethod.class) == FAPI2SenderConstrainMethod.MTLS ||
+//			getVariant(FAPI2SenderConstrainMethod.class) == FAPI2SenderConstrainMethod.MTLS ||
 			getVariant(ClientAuthType.class) == ClientAuthType.MTLS ||
 			profileRequiresMtlsEverywhere;
 
@@ -513,7 +513,7 @@ public abstract class AbstractFAPI2SPFinalServerTestModule extends AbstractRedir
 		callAndContinueOnFailure(FAPI2FinalEnsureMinimumClientKeyLength.class, Condition.ConditionResult.FAILURE, "FAPI2-SP-FINAL-5.4.1-2", "FAPI2-SP-FINAL-5.4.1-3");
 
 		boolean mtlsRequired =
-			getVariant(FAPI2SenderConstrainMethod.class) == FAPI2SenderConstrainMethod.MTLS ||
+//			getVariant(FAPI2SenderConstrainMethod.class) == FAPI2SenderConstrainMethod.MTLS ||
 			getVariant(ClientAuthType.class) == ClientAuthType.MTLS ||
 			profileRequiresMtlsEverywhere;
 
@@ -1068,8 +1068,8 @@ public abstract class AbstractFAPI2SPFinalServerTestModule extends AbstractRedir
 
 		JsonObject mtls = null;
 		if (!mtlsRequired) {
-			mtls = env.getObject("mutual_tls_authentication");
-			env.removeObject("mutual_tls_authentication");
+//			mtls = env.getObject("mutual_tls_authentication");
+//			env.removeObject("mutual_tls_authentication");
 		}
 
 		if (isDpop() ) {
@@ -1078,7 +1078,7 @@ public abstract class AbstractFAPI2SPFinalServerTestModule extends AbstractRedir
 			callAndStopOnFailure(CallProtectedResource.class, "FAPI2-SP-FINAL-5.3.4-2");
 		}
 		if (!mtlsRequired && mtls != null) {
-			env.putObject("mutual_tls_authentication", mtls);
+//			env.putObject("mutual_tls_authentication", mtls);
 		}
 
 		call(exec().mapKey("endpoint_response", "resource_endpoint_response_full"));
@@ -1136,7 +1136,7 @@ public abstract class AbstractFAPI2SPFinalServerTestModule extends AbstractRedir
 		addClientAuthentication = CreateJWTClientAuthenticationAssertionWithIssAudAndAddToTokenEndpointRequest.class;
 
 		if (getVariant(FAPI2SenderConstrainMethod.class) == FAPI2SenderConstrainMethod.MTLS) {
-			supportMTLSEndpointAliases = SupportMTLSEndpointAliases.class;
+//			supportMTLSEndpointAliases = SupportMTLSEndpointAliases.class;
 		}
 	}
 

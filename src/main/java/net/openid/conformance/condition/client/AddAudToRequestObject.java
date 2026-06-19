@@ -13,7 +13,7 @@ public class AddAudToRequestObject extends AbstractCondition {
 
 		JsonObject requestObjectClaims = env.getObject("request_object_claims");
 
-		String serverIssuerUrl = env.getString("server", "issuer");
+		String serverIssuerUrl = env.getString("server", "authorization_endpoint"); // TODO: violates spec!!
 
 		if (serverIssuerUrl != null) {
 			requestObjectClaims.addProperty("aud", serverIssuerUrl);

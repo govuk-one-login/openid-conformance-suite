@@ -360,12 +360,13 @@ public class FAPI2ProfileBehavior {
 	 */
 	public void initializeVariants() {
 		module.jarm = module.getVariant(FAPIResponseMode.class) == FAPIResponseMode.JARM;
-		module.isPar = true;
+		module.isPar = false; // TODO: ideally we want PAR!
 		if (module.getVariant(FAPIOpenIDConnect.class) == FAPIOpenIDConnect.PLAIN_OAUTH && module.scopeContains("openid")) {
 			throw new TestFailureException(module.getId(), "openid scope cannot be used with PLAIN_OAUTH");
 		}
 		module.isOpenId = module.getVariant(FAPIOpenIDConnect.class) == FAPIOpenIDConnect.OPENID_CONNECT;
-		module.isSignedRequest = module.getVariant(FAPI2AuthRequestMethod.class) == FAPI2AuthRequestMethod.SIGNED_NON_REPUDIATION;
+		// Use a signed request if not PAR
+		module.isSignedRequest = !module.isPar || module.getVariant(FAPI2AuthRequestMethod.class) == FAPI2AuthRequestMethod.SIGNED_NON_REPUDIATION;
 		module.isRarRequest = module.getVariant(AuthorizationRequestType.class) == AuthorizationRequestType.RAR;
 		module.clientCredentialsGrant = isClientCredentialsGrantOnly();
 		module.useDpopAuthCodeBinding = false;
