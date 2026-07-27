@@ -7,7 +7,8 @@ package net.openid.conformance.variant;
 )
 public enum FAPI2SenderConstrainMethod {
 	MTLS,
-	DPOP;
+	DPOP,
+	NONE; // TODO: Sender constraining is always required for FAPI2
 
 	@Override
 	public String toString() {
