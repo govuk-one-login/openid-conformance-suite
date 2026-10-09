@@ -14,13 +14,19 @@ import { MOCK_USER } from "../fixtures/mock-users.js";
 import { MOCK_SERVER_INFO } from "../fixtures/mock-server.js";
 import { MOCK_TEST_STATUS } from "../fixtures/mock-test-data.js";
 import { MOCK_LOG_LIST } from "../fixtures/mock-log-list.js";
-import { MOCK_PLANS, MOCK_PLAN_NO_VARIANTS, MOCK_GUIDED_PLANS } from "../fixtures/mock-plans.js";
+import {
+  MOCK_PLANS,
+  MOCK_PLAN_NO_VARIANTS,
+  MOCK_GUIDED_PLANS,
+  MOCK_PLAN_FILTER_OPTIONS,
+} from "../fixtures/mock-plans.js";
 
 /**
  * Register the three routes every page needs:
  * - /api/currentuser
  * - /api/server
- * - api/ui/spec_links (note: no leading slash — lib/spec-links.js uses a relative URL)
+ * - api/ui/spec_links and api/ui/spec_section_links (note: no leading slash —
+ *   lib/spec-links.js uses relative URLs)
  *
  * Also stubs Google Fonts so the JetBrains Mono <link> on
  * log-detail/schedule-test/tokens/upload never stalls page.goto() on a real
@@ -52,6 +58,18 @@ export async function setupCommonRoutes(page, options = {}) {
     });
   });
 
+  // Every page hosting <cts-plan-list> asks for the families and plan names its
+  // filter controls offer. It is page furniture like /api/currentuser, so it is
+  // mocked for every spec rather than in each one; a spec that cares about the
+  // values overrides this route after calling setupCommonRoutes.
+  await page.route("**/api/plan/filter-options*", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify(MOCK_PLAN_FILTER_OPTIONS),
+    }),
+  );
+
   await page.route("**/api/server", (route) =>
     route.fulfill({
       status: 200,
@@ -67,6 +85,14 @@ export async function setupCommonRoutes(page, options = {}) {
       body: JSON.stringify({
         "OIDCC-": "https://openid.net/specs/openid-connect-core-1_0.html#section-",
       }),
+    }),
+  );
+
+  await page.route("**/api/ui/spec_section_links*", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({}),
     }),
   );
 
@@ -141,6 +167,44 @@ export async function setupTestInfoRoute(page, testStatusMap = {}) {
 }
 
 /**
+ * Register a `GET /api/plan/:planId` route for the per-card status fetch of
+ * the plans list: answers the plan from `plans` with each module's latest
+ * `status` / `result` taken from `runs` (keyed by the module's last instance
+ * id), as the server attaches them. A plan id not in `plans` is a 404, which
+ * settles that card's segments at neutral. Requests that are not a GET of a
+ * single plan (the listing itself, `filter-options`, `delete-preview`, a
+ * DELETE, …) fall through to the routes registered for them.
+ * @param {import('@playwright/test').Page} page
+ * @param {Array<{_id: string, modules?: Array<object>}>} plans
+ * @param {Object.<string, {status?: string, result?: string}>} runs
+ */
+export async function setupPlanStatusRoute(page, plans, runs = {}) {
+  const reserved = new Set([
+    "filter-options",
+    "delete-preview",
+    "delete-status",
+    "delete-cancel",
+    "available",
+  ]);
+  await page.route(/\/api\/plan\/[^/?]+(\?.*)?$/, (route) => {
+    const id = decodeURIComponent(new URL(route.request().url()).pathname.split("/api/plan/")[1]);
+    if (route.request().method() !== "GET" || reserved.has(id)) return route.fallback();
+    const plan = plans.find((p) => p._id === id);
+    if (!plan) return route.fulfill({ status: 404, contentType: "application/json", body: "{}" });
+    const modules = (plan.modules || []).map((mod) => {
+      const instances = /** @type {{instances?: string[]}} */ (mod).instances || [];
+      const run = runs[instances[instances.length - 1]];
+      return run ? { ...mod, status: run.status, result: run.result } : mod;
+    });
+    return route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ ...plan, modules }),
+    });
+  });
+}
+
+/**
  * Wrap a plain data array in the DataTables server-side response envelope.
  * Reads draw/start/length from the request URL query params.
  */
@@ -205,7 +269,7 @@ export function expectNoUnmockedCalls(page) {
  * /api/plan/<id> name-resolution stub cts-log-list fires. Returns the recorded
  * URL array so a test can assert WHICH dataset (My vs Published) was fetched
  * across My/Published tab switches. Shared by logs.spec.js and
- * logs-url-compat.spec.js (the route-helper convention — CLAUDE.md).
+ * logs-url-compat.spec.js (the route-helper convention — AGENTS.md).
  *
  * @param {import('@playwright/test').Page} page
  * @param {ReadonlyArray<{planId?: string, testId?: string, status?: string, result?: string}>} [rows] - log rows to serve (defaults to MOCK_LOG_LIST)

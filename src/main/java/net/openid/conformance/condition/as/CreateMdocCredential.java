@@ -10,7 +10,9 @@ import net.openid.conformance.condition.PreEnvironment;
 import net.openid.conformance.condition.client.DcqlQueryUtils;
 import net.openid.conformance.testmodule.Environment;
 import net.openid.conformance.testmodule.OIDFJSON;
+import net.openid.conformance.util.MdocUtil;
 import org.multipaz.cbor.Cbor;
+import org.multipaz.cbor.DataItem;
 import org.multipaz.cbor.DiagnosticOption;
 import org.multipaz.testapp.TestAppUtils;
 
@@ -31,30 +33,43 @@ public class CreateMdocCredential extends AbstractCondition {
 		byte[] sessionTranscript = Base64.getDecoder().decode(env.getString("session_transcript"));
 
 		TestAppUtils testAppUtils = TestAppUtils.INSTANCE;
-		testAppUtils.initialise();
 
 		String requestedDocType = null;
 		Map<String, Set<String>> requestedClaims = null;
 		JsonObject dcqlQuery = env.getObject(ExtractDCQLQueryFromAuthorizationRequest.ENV_KEY);
+		// The VP ID2/ID3 verifier tests use presentation_definition rather than DCQL, so no query is
+		// present there and the wallet falls back to presenting a full mDL.
 		if (dcqlQuery != null) {
 			JsonObject matchingCredential = findFirstMdocCredentialEntry(dcqlQuery);
-			if (matchingCredential != null) {
-				requestedDocType = DcqlQueryUtils.extractMdocDoctypeValue(matchingCredential);
-				// Always pass a (possibly empty) map when DCQL is present so the wallet
-				// only discloses requested elements. If claims are omitted, nothing is
-				// disclosed, matching the SD-JWT data minimization behaviour.
-				requestedClaims = extractMdocRequestedClaims(matchingCredential);
+			if (matchingCredential == null) {
+				// Falling back to a default credential here would present an mdoc the verifier never asked
+				// for, hiding a verifier that accepts credentials outside those in its own DCQL query.
+				throw error("The DCQL query contains no credential entry with format 'mso_mdoc', so there "
+					+ "is no mdoc credential for the wallet to present.", args("dcql", dcqlQuery));
 			}
+			requestedDocType = DcqlQueryUtils.extractMdocDoctypeValue(matchingCredential);
+			if (requestedDocType == null) {
+				throw error("The 'mso_mdoc' credential entry in the DCQL query has no 'meta.doctype_value', "
+					+ "which OID4VP requires for the mso_mdoc format, so we cannot tell which document type "
+					+ "to present.", args("credential", matchingCredential));
+			}
+			// Always pass a (possibly empty) map when DCQL is present so the wallet
+			// only discloses requested elements. If claims are omitted, nothing is
+			// disclosed, matching the SD-JWT data minimization behaviour.
+			requestedClaims = extractMdocRequestedClaims(matchingCredential);
 		}
 
 		byte[] mdoc = testAppUtils.generateDeviceResponse(sessionTranscript, requestedDocType, requestedClaims);
-		env.putString("credential", Base64URL.encode(mdoc).toString());
+		String mdocBase64 = Base64URL.encode(mdoc).toString();
+		env.putString("credential", mdocBase64);
 
-		String diagnostics = Cbor.INSTANCE.toDiagnostics(mdoc,
+		DataItem deviceResponse = Cbor.INSTANCE.decode(mdoc);
+		String diagnostics = Cbor.INSTANCE.toDiagnostics(deviceResponse,
 			Set.of(DiagnosticOption.PRETTY_PRINT, DiagnosticOption.EMBEDDED_CBOR));
 		log("Created mdoc presentation",
-			args("mdoc_b64", Base64URL.encode(mdoc).toString(),
+			args("mdoc_b64", mdocBase64,
 				"cbor_diagnostic", diagnostics,
+				"mso_cbor_diagnostic", MdocUtil.deviceResponseMsoDiagnostics(deviceResponse),
 				"requested_docType", requestedDocType,
 				"requested_claims", flattenRequestedClaims(requestedClaims)));
 

@@ -71,14 +71,16 @@ public interface TestPlan {
 
 		/**
 		 * Constructs a new Variant object with a given enum type and value.
-		 * The enum value is converted to its lowercase string representation.
+		 * The enum value is converted via its toString() form, the canonical variant value string
+		 * (for enums whose toString() differs from the lowercased constant name, e.g. "code id_token",
+		 * the lowercased name would not resolve to any value).
 		 *
 		 * @param <T>   The type of the enum.
 		 * @param key   The class of the enum type associated with this variant.
 		 * @param value An enum constant of the specified type, representing the variant value.
 		 */
 		public <T extends Enum<T>> Variant(Class<T> key, T value) {
-			this(key, value.name().toLowerCase());
+			this(key, value.toString());
 		}
 	}
 
@@ -159,6 +161,11 @@ public interface TestPlan {
 	/**
 	 * Override to define a certification profile name (used in the certification submission)
 	 * for the given variant selection.
+	 *
+	 * Implementations that reject variant combinations for an ecosystem define which combinations are
+	 * certifiable. The guided wizard's paths for that ecosystem
+	 * ({@code src/main/resources/static/components/guided-wizard-tree.js}) must resolve only to accepted
+	 * combinations, and should offer each accepted one testers actually certify; update both together.
 	 *
 	 * @return list of certification profile names, or empty list if none
 	 */

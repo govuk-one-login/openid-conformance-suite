@@ -2,10 +2,14 @@ package net.openid.conformance.fapiciba;
 
 import net.openid.conformance.condition.client.AddFAPIAuthDateToResourceEndpointRequest;
 import net.openid.conformance.condition.client.AddFAPIInteractionIdToResourceEndpointRequest;
+import net.openid.conformance.condition.client.AddClientX509CertificateClaimToPublicJWKs;
+import net.openid.conformance.condition.client.AddPublicJwksToDynamicRegistrationRequest;
 import net.openid.conformance.condition.client.CheckForFAPIInteractionIdInResourceResponse;
 import net.openid.conformance.condition.client.CreateRandomFAPIInteractionId;
 import net.openid.conformance.condition.client.EnsureMatchingFAPIInteractionId;
 import net.openid.conformance.condition.client.EnsureHttpStatusCodeIs200or201;
+import net.openid.conformance.condition.client.GenerateMTLSCertificateFromJWKs;
+import net.openid.conformance.condition.client.GeneratePS256ClientJWKsWithKeyID;
 import net.openid.conformance.condition.Condition;
 import net.openid.conformance.sequence.AbstractConditionSequence;
 import net.openid.conformance.sequence.ConditionSequence;
@@ -55,6 +59,43 @@ public class FAPICIBAServerProfileBehavior {
 		return null;
 	}
 
+	/**
+	 * Set up credentials for the client currently selected in the environment.
+	 *
+	 * <p>The default sequence uses the active client, JWK, and mTLS mappings, so it does not need to
+	 * inspect {@code secondClient}. Profile implementations can use the flag when their credential
+	 * source is outside those mappings, as the Open Finance Brazil Directory configuration is.</p>
+	 *
+	 * @param secondClient whether the selected client is the second client
+	 */
+	public ConditionSequence getClientRegistrationCredentialSetupSteps(boolean secondClient) {
+		return new AbstractConditionSequence() {
+			@Override
+			public void evaluate() {
+				callAndStopOnFailure(GeneratePS256ClientJWKsWithKeyID.class);
+				callAndStopOnFailure(GenerateMTLSCertificateFromJWKs.class);
+				callAndStopOnFailure(AddClientX509CertificateClaimToPublicJWKs.class);
+			}
+		};
+	}
+
+	public ConditionSequence getClientRegistrationKeyPublicationSteps() {
+		return new AbstractConditionSequence() {
+			@Override
+			public void evaluate() {
+				callAndStopOnFailure(AddPublicJwksToDynamicRegistrationRequest.class, "RFC7591-2");
+			}
+		};
+	}
+
+	public boolean shouldUseInitialAccessTokenForRegistration() {
+		return true;
+	}
+
+	public ConditionSequence getClientRegistrationResponseValidationSteps() {
+		return null;
+	}
+
 	public Supplier<? extends ConditionSequence> getPreAuthorizationSteps() {
 		return null;
 	}
@@ -73,6 +114,18 @@ public class FAPICIBAServerProfileBehavior {
 
 	public boolean shouldKeepBackchannelAuthenticationEndpointAlias(ClientAuthType authType) {
 		return authType == ClientAuthType.MTLS;
+	}
+
+	public boolean shouldCallTokenEndpointBeforePingNotification() {
+		return true;
+	}
+
+	public boolean shouldAddBindingMessageToAuthorizationEndpointRequest() {
+		return true;
+	}
+
+	public boolean notificationEndpointRequiresMTLS() {
+		return false;
 	}
 
 	// --- Action methods returning ConditionSequence (null = no-op) ---
@@ -96,6 +149,13 @@ public class FAPICIBAServerProfileBehavior {
 	 * Validate profile-specific backchannel authentication endpoint response headers.
 	 */
 	public ConditionSequence validateBackchannelAuthenticationEndpointResponseHeaders() {
+		return null;
+	}
+
+	/**
+	 * Validate the profile-specific backchannel authentication endpoint response.
+	 */
+	public ConditionSequence validateBackchannelAuthenticationEndpointResponse() {
 		return null;
 	}
 
@@ -138,6 +198,10 @@ public class FAPICIBAServerProfileBehavior {
 		return null;
 	}
 
+	public ConditionSequence onSuccessfulTokenEndpointResponse() {
+		return null;
+	}
+
 	/**
 	 * Create steps for updating a resource request (e.g. for retries).
 	 * Default does nothing.
@@ -163,6 +227,10 @@ public class FAPICIBAServerProfileBehavior {
 		};
 	}
 
+	public String getResourceEndpointPollingConsentId() {
+		return null;
+	}
+
 	public ConditionSequence validateResourceEndpointResponseStatus() {
 		return new AbstractConditionSequence() {
 			@Override
@@ -185,6 +253,14 @@ public class FAPICIBAServerProfileBehavior {
 	 * Profile-specific expires_in validation. Default does nothing.
 	 */
 	public ConditionSequence validateExpiresIn() {
+		return null;
+	}
+
+	/**
+	 * Profile-specific token endpoint ID Token validation after standard extraction and claims checks.
+	 * Default does nothing.
+	 */
+	public ConditionSequence validateTokenEndpointIdToken() {
 		return null;
 	}
 }

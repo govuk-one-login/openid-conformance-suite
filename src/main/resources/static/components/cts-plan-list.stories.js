@@ -1,12 +1,18 @@
 import { html } from "lit";
 import { expect, within, waitFor, userEvent, spyOn } from "storybook/test";
-import { http, HttpResponse } from "msw";
+import { delay, http, HttpResponse } from "msw";
 import { MOCK_PLAN_LIST, MOCK_PLAN_INFO } from "@fixtures/mock-plans.js";
 import "./cts-plan-list.js";
+import { emptyFilter } from "./plan-list-filter.js";
 
 export default {
   title: "Pages/cts-plan-list",
   component: "cts-plan-list",
+  parameters: {
+    // Page-level story: opt in to Chromatic snapshots. Component stories are
+    // excluded by default in frontend/.storybook/preview.js.
+    chromatic: { disableSnapshot: false },
+  },
 };
 
 // --- Helpers ---
@@ -37,12 +43,22 @@ function innerButton(host) {
   return /** @type {HTMLButtonElement} */ (btn);
 }
 
-// An /api/info handler that never resolves, so module status boxes stay in
-// their initial `pending` state for deterministic assertions. Used by the
-// pending-box story; the resolution stories use instance-keyed handlers.
-const neverResolvingInfo = http.get(
-  "/api/info/:testId",
-  () => new Promise(() => {}), // intentionally never settles
+// `/api/plan/:planId` also matches the listing's sibling endpoints; a resolver
+// that returns nothing for those lets the handler registered for them answer.
+const NOT_A_PLAN_ID = new Set([
+  "filter-options",
+  "delete-preview",
+  "delete-status",
+  "delete-cancel",
+]);
+
+// A per-plan status handler that never resolves, so module status boxes stay
+// in their initial `pending` state for deterministic assertions. Used by the
+// pending-box story; the resolution stories use `planStatusHandler`.
+const neverResolvingStatus = http.get(
+  "/api/plan/:planId",
+  ({ params }) =>
+    NOT_A_PLAN_ID.has(/** @type {string} */ (params.planId)) ? undefined : new Promise(() => {}), // intentionally never settles
 );
 
 /**
@@ -66,23 +82,71 @@ function boxVariant(root, moduleId) {
 }
 
 /**
- * Build an instance-keyed `/api/info/:testId` handler. Returns the per-instance
- * `{ status, result }` from `infoMap` so module dots resolve to distinct
- * colors; an unknown id 404s (exercising the fail-soft → skip path). Pass a
- * `requested` array to record which instance ids were fetched (used to assert
- * the visible-card fetch gate and that no-instance modules trigger no fetch).
+ * Build the `/api/plan/:planId` handler behind the per-card status fetch.
+ * Answers the plan from `plans` with each module's latest `{ status, result }`
+ * taken from `infoMap` (keyed by the module's last instance id), as the server
+ * attaches them; an unknown plan id 404s (exercising the fail-soft → neutral
+ * path). Pass a `requested` array to record which plan ids were fetched.
  *
+ * @param {Array<{_id: string, modules?: Array<any>}>} [plans]
  * @param {Record<string, {status: string, result: string}>} [infoMap]
  * @param {string[]} [requested]
  */
-function infoHandler(infoMap = MOCK_PLAN_INFO, requested) {
-  return http.get("/api/info/:testId", ({ params }) => {
-    const id = /** @type {string} */ (params.testId);
+function planStatusHandler(plans = MOCK_PLAN_LIST, infoMap = MOCK_PLAN_INFO, requested) {
+  return http.get("/api/plan/:planId", ({ params }) => {
+    const id = /** @type {string} */ (params.planId);
+    if (NOT_A_PLAN_ID.has(id)) return undefined;
     if (requested) requested.push(id);
-    const info = infoMap[id];
-    if (!info) return new HttpResponse(null, { status: 404 });
-    return HttpResponse.json(info);
+    const plan = plans.find((p) => p._id === id);
+    if (!plan) return new HttpResponse(null, { status: 404 });
+    const modules = (plan.modules || []).map((mod) => {
+      const run = infoMap[(mod.instances || [])[mod.instances.length - 1]];
+      return run ? { ...mod, ...run } : mod;
+    });
+    return HttpResponse.json({ ...plan, modules });
   });
+}
+
+/**
+ * Every `/api/plan` query the FilteredByChips story caused, in order — the
+ * only place a play function can prove that removing a chip really went back
+ * to the SERVER rather than re-filtering what was already on screen. Reset by
+ * that story's `beforeEach`.
+ * @type {Array<string>}
+ */
+const PLAN_REQUESTS = [];
+
+/**
+ * The filter a drill-down from a weekly bar of the statistics page produces.
+ * @returns {import("./plan-list-filter.js").PlanListFilter} That filter.
+ */
+function drillDownFilter() {
+  return {
+    ...emptyFilter(),
+    family: "OID4VP",
+    plan: "",
+    variant: { client_auth_type: "private_key_jwt" },
+    cert: "",
+    from: "2026-05-04",
+    to: "2026-05-11",
+  };
+}
+
+/**
+ * The chip badge with a given test id, and the `role="button"` span inside it
+ * that is the actual click target (cts-badge renders to its own light DOM).
+ * @param {ParentNode} root - The story canvas.
+ * @param {string} key - Chip key, e.g. `family`.
+ * @returns {HTMLElement} The clickable span.
+ */
+function chipButton(root, key) {
+  const badge = /** @type {HTMLElement} */ (
+    root.querySelector(`[data-testid="plan-filter-${key}"]`)
+  );
+  expect(badge).toBeTruthy();
+  const span = /** @type {HTMLElement} */ (badge.querySelector('span[role="button"]'));
+  expect(span).toBeTruthy();
+  return span;
 }
 
 // --- Stories ---
@@ -92,7 +156,7 @@ export const Default = {
     msw: {
       handlers: [
         http.get("/api/plan", () => HttpResponse.json(MOCK_PLAN_LIST)),
-        neverResolvingInfo,
+        neverResolvingStatus,
       ],
     },
   },
@@ -164,7 +228,7 @@ export const SearchAndSort = {
     msw: {
       handlers: [
         http.get("/api/plan", () => HttpResponse.json(MOCK_PLAN_LIST)),
-        neverResolvingInfo,
+        neverResolvingStatus,
       ],
     },
   },
@@ -213,7 +277,7 @@ export const ClickPlanName = {
     msw: {
       handlers: [
         http.get("/api/plan", () => HttpResponse.json(MOCK_PLAN_LIST)),
-        neverResolvingInfo,
+        neverResolvingStatus,
       ],
     },
   },
@@ -246,7 +310,7 @@ export const ModifierKeyClickDoesNotDispatch = {
     msw: {
       handlers: [
         http.get("/api/plan", () => HttpResponse.json(MOCK_PLAN_LIST)),
-        neverResolvingInfo,
+        neverResolvingStatus,
       ],
     },
   },
@@ -286,7 +350,7 @@ export const ViewConfig = {
     msw: {
       handlers: [
         http.get("/api/plan", () => HttpResponse.json(MOCK_PLAN_LIST)),
-        neverResolvingInfo,
+        neverResolvingStatus,
       ],
     },
   },
@@ -385,7 +449,7 @@ export const ConfigButtonHiddenWhenConfigIsEmpty = {
             },
           ]),
         ),
-        neverResolvingInfo,
+        neverResolvingStatus,
       ],
     },
   },
@@ -402,7 +466,7 @@ export const ConfigButtonHiddenWhenConfigIsEmpty = {
 
 /**
  * Module status segments: a module that has run shows a pulsing `pending`
- * segment (the /api/info fetch is mocked to never resolve here, pinning the
+ * segment (the per-plan status fetch is mocked to never resolve here, pinning the
  * initial state); a never-run module (empty `instances`) shows a static `skip`
  * segment. Each segment is wrapped in a tooltip naming the module + status.
  */
@@ -429,7 +493,7 @@ export const ModuleStatusBoxes = {
             },
           ]),
         ),
-        neverResolvingInfo,
+        neverResolvingStatus,
       ],
     },
   },
@@ -448,15 +512,15 @@ export const ModuleStatusBoxes = {
       ),
     ).toBeTruthy();
 
-    // Has-run module → pending (pulsing) segment; never-run → static skip.
+    // Has-run module → pending (pulsing) segment; never-run → static neutral.
     expect(boxVariant(canvasElement, "module-has-run")).toBe("pending");
-    expect(boxVariant(canvasElement, "module-never-run")).toBe("skip");
+    expect(boxVariant(canvasElement, "module-never-run")).toBe("neutral");
   },
 };
 
 /**
- * Module status boxes resolve to their concrete color once `/api/info`
- * returns, driven by the instance-keyed handler. Each module's last instance
+ * Module status boxes resolve to their concrete color once the card's
+ * `/api/plan/<id>` returns. Each module's last instance
  * maps to a distinct result in MOCK_PLAN_INFO (pass / warn / fail), so the
  * full mapping is exercised — not just the happy path. A never-run module
  * (empty instances) stays a static skip box and is never fetched.
@@ -464,7 +528,10 @@ export const ModuleStatusBoxes = {
 export const BoxesResolveToStatus = {
   parameters: {
     msw: {
-      handlers: [http.get("/api/plan", () => HttpResponse.json(MOCK_PLAN_LIST)), infoHandler()],
+      handlers: [
+        http.get("/api/plan", () => HttpResponse.json(MOCK_PLAN_LIST)),
+        planStatusHandler(),
+      ],
     },
   },
   render: () => html`<cts-plan-list></cts-plan-list>`,
@@ -478,55 +545,56 @@ export const BoxesResolveToStatus = {
     // inst-002 WARNING → warn; inst-004 FAILED → fail — the full mapping.
     expect(boxVariant(canvasElement, "oidcc-server-rotate-keys")).toBe("warn");
     expect(boxVariant(canvasElement, "fapi2-security-profile-ensure-signed-request")).toBe("fail");
-    // Never-run module (empty instances) stays a static skip box.
-    expect(boxVariant(canvasElement, "oidcc-codereuse")).toBe("skip");
+    // Never-run module (empty instances) stays a static neutral box.
+    expect(boxVariant(canvasElement, "oidcc-codereuse")).toBe("neutral");
   },
 };
 
 /**
- * A no-instance module renders a static skip box and triggers no `/api/info`
- * fetch — only modules that have actually run are resolved. The recording
- * handler proves the fetched ids are exactly the modules that have instances.
+ * Status costs one request per visible card, whatever the number of modules:
+ * the recording handler proves each plan was fetched exactly once. A plan
+ * whose modules have all never run needs no status and is not fetched.
  */
-export const NoInstanceModuleNotFetched = {
-  /** @type {string[]} */
-  _requested: [],
+const NEVER_RUN_PLAN = {
+  ...MOCK_PLAN_LIST[0],
+  _id: "plan-never-run",
+  modules: [{ testModule: "module-never-run", instances: [] }],
+};
+
+/** @type {string[]} */
+const statusRequests = [];
+
+export const OneStatusRequestPerPlan = {
   parameters: {
     msw: {
       handlers: [
-        http.get("/api/plan", () => HttpResponse.json(MOCK_PLAN_LIST)),
-        http.get("/api/info/:testId", ({ params }) => {
-          const id = /** @type {string} */ (params.testId);
-          NoInstanceModuleNotFetched._requested.push(id);
-          const info = MOCK_PLAN_INFO[id];
-          return info ? HttpResponse.json(info) : new HttpResponse(null, { status: 404 });
-        }),
+        http.get("/api/plan", () => HttpResponse.json([...MOCK_PLAN_LIST, NEVER_RUN_PLAN])),
+        planStatusHandler([...MOCK_PLAN_LIST, NEVER_RUN_PLAN], MOCK_PLAN_INFO, statusRequests),
       ],
     },
   },
   render: () => html`<cts-plan-list></cts-plan-list>`,
   async play({ canvasElement }) {
-    NoInstanceModuleNotFetched._requested.length = 0;
+    statusRequests.length = 0;
     await waitForPlansToLoad(canvasElement);
 
-    // The never-run module (empty instances) renders a static skip box.
+    // The never-run modules render a static neutral box.
     await waitFor(() => {
-      expect(boxVariant(canvasElement, "oidcc-codereuse")).toBe("skip");
+      expect(boxVariant(canvasElement, "oidcc-codereuse")).toBe("neutral");
     });
+    expect(boxVariant(canvasElement, "module-never-run")).toBe("neutral");
 
-    // Wait for the has-instance modules to resolve, then assert the fetched
-    // ids are exactly the five real instances — the no-instance module added
-    // none.
+    // Wait for the cards to resolve, then assert one fetch per plan that has
+    // a run module — and none for the plan that has never run.
     await waitFor(() => {
       expect(boxVariant(canvasElement, "oidcc-server")).toBe("pass");
     });
-    const unique = [...new Set(NoInstanceModuleNotFetched._requested)].sort();
-    expect(unique).toEqual(["inst-001", "inst-002", "inst-003", "inst-004", "inst-005"]);
+    expect([...statusRequests].sort()).toEqual(MOCK_PLAN_LIST.map((p) => p._id).sort());
   },
 };
 
 /**
- * A failed `/api/info` (404 / unpublished / deleted run) settles the box at
+ * A failed status fetch (the plan was deleted since it was listed) settles the box at
  * the neutral skip color rather than leaving it pulsing — and does not throw
  * or blank the card.
  */
@@ -535,8 +603,8 @@ export const InfoErrorSettlesToSkip = {
     msw: {
       handlers: [
         http.get("/api/plan", () => HttpResponse.json(MOCK_PLAN_LIST)),
-        // Empty map → every /api/info is a 404.
-        infoHandler({}),
+        // No plans known → every /api/plan/<id> is a 404.
+        planStatusHandler([]),
       ],
     },
   },
@@ -544,9 +612,9 @@ export const InfoErrorSettlesToSkip = {
   async play({ canvasElement }) {
     await waitForPlansToLoad(canvasElement);
 
-    // A module that has run but whose /api/info 404s settles at skip.
+    // A module that has run but whose plan fetch 404s settles at neutral.
     await waitFor(() => {
-      expect(boxVariant(canvasElement, "oidcc-server")).toBe("skip");
+      expect(boxVariant(canvasElement, "oidcc-server")).toBe("neutral");
     });
     // The card is still intact (not blanked by the error).
     expect(canvasElement.querySelectorAll('[data-testid="plan-list-item"]').length).toBe(
@@ -556,63 +624,60 @@ export const InfoErrorSettlesToSkip = {
 };
 
 /**
- * The `/api/info` fan-out is gated to visible cards: with more than PAGE_SIZE
- * (25) plans loaded, only the first page's module instances are fetched on
- * load. "Show more" reveals page two and lazily fetches its instances.
+ * The status fetch is gated to visible cards: with more than PAGE_SIZE (25)
+ * plans loaded, only the first page's plans are fetched on load. "Show more"
+ * reveals page two and lazily fetches its plans.
  */
-export const OffScreenModulesNotFetched = {
+const THIRTY_PLANS = Array.from({ length: 30 }, (_, i) => {
+  const id = `plan-${String(i).padStart(3, "0")}`;
+  return {
+    _id: id,
+    planName: `${id}-name`,
+    description: "",
+    variant: {},
+    // Descending started so DOM order matches index order.
+    started: new Date(Date.now() - i * 1000).toISOString(),
+    owner: { sub: "12345", iss: "https://accounts.google.com" },
+    modules: [{ testModule: "m", instances: [`inst-${String(i).padStart(3, "0")}`] }],
+    config: {},
+    publish: null,
+    immutable: false,
+  };
+});
+
+/** @type {string[]} */
+const offScreenRequests = [];
+
+export const OffScreenPlansNotFetched = {
   parameters: {
     msw: {
       handlers: [
-        http.get("/api/plan", () =>
-          HttpResponse.json(
-            Array.from({ length: 30 }, (_, i) => {
-              const id = `plan-${String(i).padStart(3, "0")}`;
-              return {
-                _id: id,
-                planName: `${id}-name`,
-                description: "",
-                variant: {},
-                // Descending started so DOM order matches index order.
-                started: new Date(Date.now() - i * 1000).toISOString(),
-                owner: { sub: "12345", iss: "https://accounts.google.com" },
-                modules: [{ testModule: "m", instances: [`inst-${String(i).padStart(3, "0")}`] }],
-                config: {},
-                publish: null,
-                immutable: false,
-              };
-            }),
-          ),
-        ),
-        // Any instance resolves to PASSED; record which ids were fetched.
-        http.get("/api/info/:testId", ({ params }) => {
-          OffScreenModulesNotFetched._requested.push(/** @type {string} */ (params.testId));
-          return HttpResponse.json({ status: "FINISHED", result: "PASSED" });
-        }),
+        http.get("/api/plan", () => HttpResponse.json(THIRTY_PLANS)),
+        // No run is known, so every module settles neutral; what matters here
+        // is which plan ids were fetched.
+        planStatusHandler(THIRTY_PLANS, {}, offScreenRequests),
       ],
     },
   },
-  /** @type {string[]} */
-  _requested: [],
   render: () => html`<cts-plan-list></cts-plan-list>`,
   async play({ canvasElement, step }) {
-    OffScreenModulesNotFetched._requested.length = 0;
+    offScreenRequests.length = 0;
     await waitForPlansToLoad(canvasElement);
 
-    await step("only the first page's instances are fetched on load", async () => {
-      // First page (25) instances fetched; page-two instances (inst-025..029)
-      // are NOT fetched until revealed.
+    await step("only the first page's plans are fetched on load", async () => {
+      // First page (25) plans fetched; page-two plans (plan-025..029) are NOT
+      // fetched until revealed.
       await waitFor(() => {
-        expect(OffScreenModulesNotFetched._requested.length).toBe(25);
+        expect(offScreenRequests.length).toBe(25);
       });
-      expect(OffScreenModulesNotFetched._requested).not.toContain("inst-029");
+      expect(offScreenRequests).not.toContain("plan-029");
     });
 
-    await step("revealing page two lazily fetches its instances", async () => {
+    await step("revealing page two lazily fetches its plans", async () => {
       const showMore = canvasElement.querySelector('[data-testid="plan-list-show-more"]');
       await userEvent.click(innerButton(showMore));
       await waitFor(() => {
-        expect(OffScreenModulesNotFetched._requested).toContain("inst-029");
+        expect(offScreenRequests).toContain("plan-029");
       });
     });
   },
@@ -672,7 +737,7 @@ export const EmptySearch = {
     msw: {
       handlers: [
         http.get("/api/plan", () => HttpResponse.json(MOCK_PLAN_LIST)),
-        neverResolvingInfo,
+        neverResolvingStatus,
       ],
     },
   },
@@ -733,12 +798,60 @@ export const ApiError = {
   },
 };
 
+/**
+ * A filtered listing whose fetch fails keeps its chips. A filter is what can
+ * CAUSE the failure — `/api/plan` answers 400 for a variant parameter name it
+ * cannot parse — so an error with the filters hidden would leave the reader
+ * unable to see what was asked for, let alone clear it.
+ */
+export const FilteredApiError = {
+  parameters: {
+    msw: {
+      handlers: [
+        http.get("/api/plan", () =>
+          HttpResponse.json({ error: "variant.$where is not a variant name" }, { status: 400 }),
+        ),
+      ],
+    },
+  },
+  beforeEach() {
+    history.replaceState(null, "", "/iframe.html");
+  },
+  render: () => html`<cts-plan-list .filters=${drillDownFilter()}></cts-plan-list>`,
+  async play({ canvasElement, step }) {
+    await waitForPlansToLoad(canvasElement);
+
+    await step("the error is shown, and says which parameter the server refused", async () => {
+      const alert = canvasElement.querySelector(".oidf-alert-danger");
+      expect(alert).toBeTruthy();
+      // `{"error": …}` is what TestPlanApi answers a bad filter with, and it
+      // is the only thing that says WHICH chip to remove; the status code on
+      // its own leaves the reader guessing.
+      expect(alert.textContent).toContain("variant.$where is not a variant name");
+      expect(canvasElement.querySelector('[data-testid="plan-list-item"]')).toBeNull();
+    });
+
+    await step("and the filters are still there to be read and removed", async () => {
+      expect(canvasElement.querySelector('[data-testid="plan-filters"]')).toBeTruthy();
+      expect(canvasElement.querySelectorAll('[data-testid="plan-filters"] cts-badge').length).toBe(
+        3,
+      );
+      await userEvent.click(chipButton(canvasElement, "family"));
+      await waitFor(() => {
+        expect(
+          canvasElement.querySelectorAll('[data-testid="plan-filters"] cts-badge').length,
+        ).toBe(2);
+      });
+    });
+  },
+};
+
 export const AdminView = {
   parameters: {
     msw: {
       handlers: [
         http.get("/api/plan", () => HttpResponse.json(MOCK_PLAN_LIST)),
-        neverResolvingInfo,
+        neverResolvingStatus,
       ],
     },
   },
@@ -770,7 +883,7 @@ export const PublicView = {
           const plans = isPublic ? MOCK_PLAN_LIST.filter((p) => p.publish) : MOCK_PLAN_LIST;
           return HttpResponse.json(plans);
         }),
-        neverResolvingInfo,
+        neverResolvingStatus,
       ],
     },
   },
@@ -833,7 +946,7 @@ export const ShowMorePagination = {
             })),
           ),
         ),
-        neverResolvingInfo,
+        neverResolvingStatus,
       ],
     },
   },
@@ -856,6 +969,64 @@ export const ShowMorePagination = {
         expect(cards.length).toBe(30);
       });
     });
+  },
+};
+
+/**
+ * The backend caps `/api/plan?length=` at 1000
+ * (`PaginationRequest.setLength`); when there is a next page beyond the cap,
+ * `PaginationRequest.getSliceResponse` answers with a SYNTHETIC
+ * `recordsTotal` one row past what it returned (start+length+1), which is
+ * how a plain-array response (every other story here) is told apart from a
+ * truncated one. The listing must not present those 1000 rows as complete.
+ */
+export const TruncatedListing = {
+  parameters: {
+    msw: {
+      handlers: [
+        http.get("/api/plan", () =>
+          HttpResponse.json({
+            draw: 1,
+            recordsTotal: 1001,
+            recordsFiltered: 1001,
+            data: Array.from({ length: 1000 }, (_, i) => ({
+              _id: `plan-${String(i).padStart(4, "0")}`,
+              planName: `plan-${String(i).padStart(4, "0")}-name`,
+              description: "",
+              variant: {},
+              started: new Date(Date.now() - i * 1000).toISOString(),
+              owner: { sub: "12345", iss: "https://accounts.google.com" },
+              modules: [],
+              config: {},
+              publish: null,
+              immutable: false,
+            })),
+          }),
+        ),
+      ],
+    },
+  },
+  render: () => html`<cts-plan-list></cts-plan-list>`,
+  async play({ canvasElement }) {
+    const canvas = within(canvasElement);
+    await waitForPlansToLoad(canvasElement);
+
+    await waitFor(() => {
+      const notice = canvasElement.querySelector('[data-testid="plan-list-truncated"]');
+      expect(notice).toBeTruthy();
+    });
+    expect(
+      canvas.getByText(
+        "Showing the newest 1,000 matching plans — narrow the filters or the date range " +
+          "(for example use a weekly view) to see all of them.",
+      ),
+    ).toBeInTheDocument();
+
+    // The "Show more" footer count carries the same "there may be more"
+    // caveat as the notice above the list.
+    const showMore = canvasElement.querySelector('[data-testid="plan-list-show-more"]');
+    expect(showMore).toBeTruthy();
+    expect(innerButton(showMore).textContent).toContain("Show more (25 of 1,000+)");
   },
 };
 
@@ -906,4 +1077,295 @@ export const EmptyPublishedView = {
   },
 };
 
+/**
+ * The drill-down landing state: `plans.html` has read the filters out of its
+ * query string and handed them over as a property, so the FIRST request
+ * already carries them — the listing never paints an unfiltered set it then
+ * has to correct.
+ *
+ * Each filter is a removable chip. The chips are `clickable` badges (the
+ * badge IS the click target and nothing wraps it), so each one carries
+ * `role="button"`, keyboard activation and the stronger affordance ring.
+ * Removing one refetches — the SERVER applies these filters, unlike the
+ * search box above the list, which is client-side.
+ */
+export const FilteredByChips = {
+  parameters: {
+    msw: {
+      handlers: [
+        http.get("/api/plan", ({ request }) => {
+          const url = new URL(request.url);
+          PLAN_REQUESTS.push(url.search);
+          // Stand in for the server: this family has nothing in the window,
+          // which is exactly the state a drill-down can land in.
+          if (url.searchParams.get("family")) return HttpResponse.json([]);
+          return HttpResponse.json(MOCK_PLAN_LIST.filter((plan) => plan.publish));
+        }),
+        neverResolvingStatus,
+      ],
+    },
+  },
+  beforeEach() {
+    // The component mirrors chip removals into the page URL, so a story that
+    // did not reset it would hydrate the next one.
+    history.replaceState(null, "", "/iframe.html?public=true");
+    PLAN_REQUESTS.length = 0;
+  },
+  render: () => html`<cts-plan-list is-public .filters=${drillDownFilter()}></cts-plan-list>`,
+  async play({ canvasElement, step }) {
+    const canvas = within(canvasElement);
+    await waitForPlansToLoad(canvasElement);
+
+    await step("the first request already carries every filter", async () => {
+      expect(PLAN_REQUESTS.length).toBe(1);
+      const params = new URLSearchParams(PLAN_REQUESTS[0]);
+      expect(params.get("public")).toBe("true");
+      expect(params.get("family")).toBe("OID4VP");
+      expect(params.get("variant.client_auth_type")).toBe("private_key_jwt");
+      expect(params.get("from")).toBe("2026-05-04");
+      // Exclusive, so it is the NEXT period's start — the day after the last
+      // day the chip names.
+      expect(params.get("to")).toBe("2026-05-11");
+      expect(params.get("length")).toBe("1000");
+    });
+
+    await step("one chip per filter, each announced as a remove action", async () => {
+      const row = canvasElement.querySelector('[data-testid="plan-filters"]');
+      expect(row).toBeTruthy();
+      const chips = Array.from(row.querySelectorAll("cts-badge"));
+      expect(chips.map((chip) => chip.getAttribute("label"))).toEqual([
+        "Family: OID4VP",
+        "client_auth_type: private_key_jwt",
+        "Started 4 May 2026 – 10 May 2026",
+      ]);
+      // The badge is the click target and nothing wraps it, so it is
+      // `clickable`: a real button role, reachable by keyboard, with a name
+      // that says what activating it does.
+      const family = chipButton(canvasElement, "family");
+      expect(family.getAttribute("tabindex")).toBe("0");
+      // WCAG 2.5.3: the accessible name contains the visible label verbatim.
+      expect(family.getAttribute("aria-label")).toBe("Remove filter: Family: OID4VP");
+      expect(family.classList.contains("is-clickable")).toBe(true);
+      // Not a toggle: no aria-pressed on a one-shot command.
+      expect(family.hasAttribute("aria-pressed")).toBe(false);
+    });
+
+    await step("a filter that matches nothing says so, and offers the way out", async () => {
+      expect(canvas.getByText("No plans match these filters")).toBeInTheDocument();
+      const empty = canvasElement.querySelector('[data-testid="plan-list-empty"]');
+      const clear = /** @type {HTMLAnchorElement} */ (
+        empty.querySelector('a[href="plans.html?public=true"]')
+      );
+      expect(clear.textContent?.trim()).toContain("Clear filters");
+    });
+
+    await step("removing a chip refetches without it and rewrites the URL", async () => {
+      await userEvent.click(chipButton(canvasElement, "family"));
+      await waitFor(() => {
+        expect(PLAN_REQUESTS.length).toBe(2);
+      });
+      const params = new URLSearchParams(PLAN_REQUESTS[1]);
+      expect(params.get("family")).toBeNull();
+      expect(params.get("variant.client_auth_type")).toBe("private_key_jwt");
+      expect(params.get("from")).toBe("2026-05-04");
+      // The dataset the user is on survives the rewrite: dropping `public`
+      // would switch the Published tab back to My behind their back.
+      expect(location.search).toBe(
+        "?public=true&variant.client_auth_type=private_key_jwt&from=2026-05-04&to=2026-05-11",
+      );
+      await waitFor(() => {
+        expect(canvasElement.querySelectorAll('[data-testid="plan-list-item"]').length).toBe(
+          MOCK_PLAN_LIST.filter((plan) => plan.publish).length,
+        );
+      });
+      expect(canvasElement.querySelectorAll('[data-testid="plan-filters"] cts-badge').length).toBe(
+        2,
+      );
+    });
+
+    await step("Clear all drops the rest in one go", async () => {
+      await userEvent.click(
+        /** @type {HTMLElement} */ (
+          canvasElement.querySelector('[data-testid="plan-filters-clear"]')
+        ),
+      );
+      await waitFor(() => {
+        expect(PLAN_REQUESTS.length).toBe(3);
+      });
+      const params = new URLSearchParams(PLAN_REQUESTS[2]);
+      expect(params.get("from")).toBeNull();
+      expect(params.get("variant.client_auth_type")).toBeNull();
+      expect(params.get("public")).toBe("true");
+      expect(location.search).toBe("?public=true");
+      await waitFor(() => {
+        expect(canvasElement.querySelector('[data-testid="plan-filters"]')).toBeNull();
+      });
+    });
+  },
+};
+
+/**
+ * Two filter changes in a row, answered out of order. The first request is
+ * slow and the second overtakes it, so the listing must show the SECOND
+ * answer — and go on showing it when the first finally lands. Without a
+ * request sequence guard the stale rows win simply by arriving last.
+ */
+export const StaleResponsesAreIgnored = {
+  parameters: {
+    msw: {
+      handlers: [
+        http.get("/api/plan", async ({ request }) => {
+          const url = new URL(request.url);
+          PLAN_REQUESTS.push(url.search);
+          if (url.searchParams.get("family")) {
+            // The filtered listing is the slow one, so removing its chip
+            // starts a second request that answers first.
+            await delay(400);
+            return HttpResponse.json(MOCK_PLAN_LIST.slice(0, 1));
+          }
+          return HttpResponse.json(MOCK_PLAN_LIST);
+        }),
+        neverResolvingStatus,
+      ],
+    },
+  },
+  beforeEach() {
+    history.replaceState(null, "", "/iframe.html");
+    PLAN_REQUESTS.length = 0;
+  },
+  render: () => html`<cts-plan-list .filters=${drillDownFilter()}></cts-plan-list>`,
+  async play({ canvasElement, step }) {
+    await step("the chip is removed while the filtered request is still out", async () => {
+      // The filter row renders during loading precisely so this is possible.
+      await waitFor(() => {
+        expect(canvasElement.querySelector('[data-testid="plan-filter-family"]')).toBeTruthy();
+        // msw intercepts asynchronously, so the chip is on screen a tick
+        // before the request it was rendered alongside is recorded.
+        expect(PLAN_REQUESTS.length).toBe(1);
+      });
+      await userEvent.click(chipButton(canvasElement, "family"));
+      await waitFor(() => {
+        expect(PLAN_REQUESTS.length).toBe(2);
+      });
+      expect(new URLSearchParams(PLAN_REQUESTS[1]).get("family")).toBeNull();
+    });
+
+    await step("the second answer is what the reader gets", async () => {
+      await waitForPlansToLoad(canvasElement);
+      expect(canvasElement.querySelectorAll('[data-testid="plan-list-item"]').length).toBe(
+        MOCK_PLAN_LIST.length,
+      );
+    });
+
+    await step("and the overtaken one does not replace it when it lands", async () => {
+      await delay(600);
+      expect(canvasElement.querySelectorAll('[data-testid="plan-list-item"]').length).toBe(
+        MOCK_PLAN_LIST.length,
+      );
+      // Nor does it put the list back into the loading state it left.
+      expect(canvasElement.querySelector("cts-loading-state")).toBeNull();
+      expect(canvasElement.querySelectorAll('[data-testid="plan-filters"] cts-badge').length).toBe(
+        2,
+      );
+    });
+  },
+};
+
 export {};
+
+// Narrowest phone (mobile1, 320×568). Two things once widened the page here:
+// the Family/Plan filter selects sized to their longest option, and the card
+// grid column grew to the widest unbreakable variant token. The fixture
+// carries a plan name longer than the viewport and a three-token variant so
+// the story fails if either regresses.
+const LONG_PLAN_NAME = "fapi2-security-profile-final-test-plan-with-a-name-longer-than-a-phone";
+const NARROW_PLAN_LIST = [
+  {
+    ...MOCK_PLAN_LIST[0],
+    _id: "plan-narrow",
+    planName: LONG_PLAN_NAME,
+    variant: {
+      client_auth_type: "client_secret_basic",
+      client_registration: "dynamic_client",
+      fapi_profile: "openbanking_brazil",
+    },
+  },
+  ...MOCK_PLAN_LIST.slice(1),
+];
+
+export const MobileNarrowestFits = {
+  parameters: {
+    viewport: { defaultViewport: "mobile1" },
+    msw: {
+      handlers: [
+        http.get("/api/plan", () => HttpResponse.json(NARROW_PLAN_LIST)),
+        http.get("/api/plan/filter-options", () =>
+          HttpResponse.json({
+            families: ["OpenID Connect Core", "FAPI 2.0 Security Profile"],
+            plans: [
+              { name: "oidcc-basic-certification-test-plan", family: "OpenID Connect Core" },
+              { name: LONG_PLAN_NAME, family: "FAPI 2.0 Security Profile", retired: false },
+            ],
+          }),
+        ),
+        neverResolvingStatus,
+      ],
+    },
+  },
+  globals: {
+    viewport: { value: "mobile1", isRotated: false },
+  },
+  render: () => html`<cts-plan-list is-admin></cts-plan-list>`,
+  async play({ canvasElement, step }) {
+    await waitForPlansToLoad(canvasElement);
+    const rect = (el) => el.getBoundingClientRect();
+    const root = document.documentElement;
+
+    await step("the filter selects never widen the page", async () => {
+      const planSelect = /** @type {HTMLSelectElement} */ (
+        await waitFor(() => {
+          const el = canvasElement.querySelector('[data-testid="plan-name-filter"]');
+          expect(el).not.toBeNull();
+          return el;
+        })
+      );
+      expect(planSelect.options.length).toBeGreaterThan(1);
+      const toolbar = /** @type {HTMLElement} */ (planSelect.closest(".cts-plan-list-toolbar"));
+      for (const select of Array.from(toolbar.querySelectorAll("select"))) {
+        expect(rect(select).right).toBeLessThanOrEqual(rect(toolbar).right + 0.5);
+        expect(rect(select).left).toBeGreaterThanOrEqual(rect(toolbar).left - 0.5);
+      }
+      expect(root.scrollWidth).toBeLessThanOrEqual(root.clientWidth);
+    });
+
+    await step("every card keeps its children inside its border", async () => {
+      const cards = Array.from(canvasElement.querySelectorAll('[data-testid="plan-list-item"]'));
+      expect(cards.length).toBe(NARROW_PLAN_LIST.length);
+      for (const card of cards) {
+        const box = rect(card);
+        expect(box.right).toBeLessThanOrEqual(root.clientWidth);
+        const children = card.querySelectorAll(
+          ".cts-plan-card-header, .cts-plan-card-meta-item, .cts-plan-card-actions, .plan-owner, cts-plan-status",
+        );
+        expect(children.length).toBeGreaterThan(0);
+        for (const child of Array.from(children)) {
+          expect(rect(child).right).toBeLessThanOrEqual(box.right + 0.5);
+          expect(rect(child).left).toBeGreaterThanOrEqual(box.left - 0.5);
+        }
+      }
+    });
+
+    await step("the long variant wraps under its label instead of clipping", async () => {
+      const card = /** @type {HTMLElement} */ (
+        canvasElement.querySelector('[data-plan-id="plan-narrow"]')
+      );
+      const value = /** @type {HTMLElement} */ (
+        card.querySelector(".cts-plan-card-meta-value.is-mono")
+      );
+      expect(value.textContent).toContain("client_registration=dynamic_client");
+      expect(rect(value).right).toBeLessThanOrEqual(rect(card).right + 0.5);
+      // Three tokens cannot fit on one 12px-mono line in a 280px card.
+      expect(rect(value).height).toBeGreaterThan(20);
+    });
+  },
+};

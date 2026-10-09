@@ -79,25 +79,32 @@ public class WebSecurityResourceServerConfig {
 		http.requestCache(cache -> cache.requestCache(new NullRequestCache()));
 
 		http.authorizeHttpRequests(requests -> {
+			// Must come BEFORE the private-link deny rule (first match wins): whatever is
+			// reachable anonymously via ?public=true must stay reachable for private-link
+			// viewers too (e.g. /api/ui/spec_links, needed by shared log-detail pages).
+			requests.requestMatchers(getPublicMatcher()).permitAll();
+
 			requests.requestMatchers(request -> {
 				if (!authenticationFacade.isPrivateLinkUser()) {
 					return false; // not a private link user, don't apply this rule
 				}
 
-				// Allow only the specific API endpoints needed for viewing shared results
+				// Allow only the specific API endpoints needed for viewing and downloading
+				// shared results. The controllers restrict these to tests in the shared plan.
 				String uri = request.getRequestURI();
 				String method = request.getMethod();
 				if ("GET".equals(method) && (
 					uri.matches("/api/plan/[A-Za-z0-9]+") ||
 					uri.matches("/api/info/[A-Za-z0-9]+") ||
 					uri.matches("/api/log/[A-Za-z0-9]+") ||
+					uri.matches("/api/log/export/[A-Za-z0-9]+") ||
+					uri.matches("/api/log/exporthtml/[A-Za-z0-9]+") ||
 					uri.equals("/api/currentuser"))) {
 					return false; // allow these
 				}
 				return true; // deny everything else
 			}).denyAll();
 
-			requests.requestMatchers(getPublicMatcher()).permitAll();
 			requests.requestMatchers(getApiMatcher()).authenticated();
 			// deny access for any unmatched API routes
 			requests.anyRequest().denyAll();
@@ -161,6 +168,8 @@ public class WebSecurityResourceServerConfig {
 			"/api/info/**", //
 			"/api/plan/**", //
 			"/api/token/**", //
+			"/api/statistics/**", //
+			"/api/admin/settings/**", //
 			"/api/lastconfig", //
 			"/api/favorite-plans", //
 			"/api/favorite-plans/**" //

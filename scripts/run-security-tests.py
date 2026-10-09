@@ -6,6 +6,8 @@ Runs against a live server in non-dev mode (no DummyUserFilter) with API token
 authentication. Tests cover:
 - Share link (private link) access control for plan sharing
 - Share link access control for test-level sharing
+- Share-link users keep access to ?public=true endpoints (e.g. /api/ui/spec_links,
+  which the shared log-detail page fetches to render spec-reference links)
 - Share-link JWT used directly as Authorization: Bearer on the API chain
 - Unauthenticated access rejection
 - Public access to published plans
@@ -52,6 +54,10 @@ import httpx
 
 # Add parent dir to path so we can import conformance.py
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+# Alphanumeric so it matches the private-link allowlist patterns and reaches the
+# controller.
+UNKNOWN_TEST_ID = "doesNotExist0"
 
 
 def get_config():
@@ -358,6 +364,13 @@ def run_tests():
     plan_id, first_module = create_test_plan(owner_client, base_url, plan_name, config)
     print(f"  Created plan: {plan_id} (module: {first_module})")
 
+    # A second test in the same plan: test-level shares grant access to every
+    # test in the containing plan, not just the shared one. Created first so
+    # test_id stays the module's latest instance, which plan publish and
+    # plan export operate on.
+    sibling_test_id = create_test_from_plan(owner_client, base_url, plan_id, first_module)
+    print(f"  Created sibling test: {sibling_test_id}")
+
     test_id = create_test_from_plan(owner_client, base_url, plan_id, first_module)
     print(f"  Created test: {test_id}")
 
@@ -431,19 +444,17 @@ def run_tests():
     resp = pl_client.get(f"{base_url}log-detail.html?log={test_id}")
     runner.check_status("Plan share: can view log-detail page", resp, 200)
 
-    # The export endpoints are NOT in the private-link allowlist
-    # (WebSecurityResourceServerConfig.java:75-83 only allows /api/plan/{id},
-    # /api/info/{id}, /api/log/{id} as single-segment URIs). Private-link
-    # users therefore get 403 from the security layer regardless of which plan
-    # they target — even the one their share covers.
-    resp = pl_client.get(f"{base_url}api/plan/exporthtml/{plan_id}")
-    runner.check_status("Plan share: cannot export shared plan (not in allowlist)", resp, 403)
-
+    # Per-test export is in the private-link allowlist (the "Download Logs"
+    # buttons on plan-detail and log-detail); plan-wide export is not, so it
+    # gets 403 from the security layer even for the shared plan.
     resp = pl_client.get(f"{base_url}api/log/exporthtml/{test_id}")
-    runner.check_status("Plan share: cannot export shared test html (not in allowlist)", resp, 403)
+    assert_valid_export_zip(runner, "Plan share: can export shared test html", resp, [test_id])
 
     resp = pl_client.get(f"{base_url}api/log/export/{test_id}")
-    runner.check_status("Plan share: cannot export shared test zip (not in allowlist)", resp, 403)
+    assert_valid_export_zip(runner, "Plan share: can export shared test zip", resp, [test_id])
+
+    resp = pl_client.get(f"{base_url}api/plan/exporthtml/{plan_id}")
+    runner.check_status("Plan share: cannot export shared plan (not in allowlist)", resp, 403)
 
     # Denied access
     print("\n--- 1. Plan sharing: denied access ---")
@@ -463,11 +474,20 @@ def run_tests():
     resp = pl_client.get(f"{base_url}api/plan/exporthtml/{other_plan_id}")
     runner.check_status("Plan share: cannot export other plan", resp, 403)
 
+    # Per-test export passes the security layer, so the controller must scope it
+    # to the shared plan. A test outside it returns the same 404 as an unknown
+    # id, so existence does not leak.
     resp = pl_client.get(f"{base_url}api/log/exporthtml/{other_test_id}")
-    runner.check_status("Plan share: cannot export other test html", resp, 403)
+    runner.check_status("Plan share: cannot export other test html", resp, 404)
 
     resp = pl_client.get(f"{base_url}api/log/export/{other_test_id}")
-    runner.check_status("Plan share: cannot export other test zip", resp, 403)
+    runner.check_status("Plan share: cannot export other test zip", resp, 404)
+
+    resp = pl_client.get(f"{base_url}api/log/export/{UNKNOWN_TEST_ID}")
+    runner.check_status("Plan share: export of unknown test zip", resp, 404)
+
+    resp = pl_client.get(f"{base_url}api/log/exporthtml/{UNKNOWN_TEST_ID}")
+    runner.check_status("Plan share: export of unknown test html", resp, 404)
 
     resp = pl_client.post(f"{base_url}api/info/{test_id}/publish",
                           content=json.dumps({"publish": "summary"}),
@@ -506,6 +526,26 @@ def run_tests():
     # allowlist above; the same denyAll branch that blocks /api/token).
     resp = pl_client.get(f"{base_url}api/favorite-plans")
     runner.check_status("Plan share: cannot list favorite plans", resp, 403)
+
+    # ?public=true endpoints (the public matcher) must stay reachable for
+    # private-link users: the shared log-detail page fetches
+    # /api/ui/spec_links?public=true and /api/ui/spec_section_links?public=true to
+    # render spec-reference links, and the endpoints are world-readable anonymously
+    # anyway. Guards the rule ordering in WebSecurityResourceServerConfig (public
+    # permit BEFORE the private-link deny).
+    for endpoint in ("spec_links", "spec_section_links"):
+        resp = pl_client.get(f"{base_url}api/ui/{endpoint}", params={"public": "true"})
+        body = resp.json() if resp.status_code == 200 else None
+        runner.check(f"Plan share: {endpoint}?public reachable (log-detail needs it)",
+                     isinstance(body, dict) and len(body) > 0,
+                     f"HTTP {resp.status_code}")
+
+        resp = pl_client.get(f"{base_url}api/ui/{endpoint}")
+        runner.check_status(f"Plan share: {endpoint} without ?public still denied", resp, 403)
+
+    # ...but ?public=true must not open endpoints outside the public matcher
+    resp = pl_client.get(f"{base_url}api/token", params={"public": "true"})
+    runner.check_status("Plan share: ?public does not open the token API", resp, 403)
 
     # Invalid tokens
     print("\n--- 1. Plan sharing: invalid tokens ---")
@@ -566,18 +606,26 @@ def run_tests():
                  resp.status_code == 200 and resp.json() == [],
                  f"HTTP {resp.status_code} body={resp.text[:200]}")
 
-    # Same allowlist applies to test-level shares: export endpoints not allowed.
+    # Same allowlist applies to test-level shares: per-test export is allowed
+    # for the shared plan's tests, plan-wide export is not.
     resp = tl_client.get(f"{base_url}api/log/exporthtml/{test_id}")
-    runner.check_status("Test share: cannot export shared test html (not in allowlist)", resp, 403)
+    assert_valid_export_zip(runner, "Test share: can export shared test html", resp, [test_id])
 
     resp = tl_client.get(f"{base_url}api/log/export/{test_id}")
-    runner.check_status("Test share: cannot export shared test zip (not in allowlist)", resp, 403)
+    assert_valid_export_zip(runner, "Test share: can export shared test zip", resp, [test_id])
+
+    resp = tl_client.get(f"{base_url}api/log/export/{sibling_test_id}")
+    assert_valid_export_zip(runner, "Test share: can export other test in shared plan",
+                            resp, [sibling_test_id])
+
+    resp = tl_client.get(f"{base_url}api/plan/exporthtml/{plan_id}")
+    runner.check_status("Test share: cannot export plan (not in allowlist)", resp, 403)
 
     resp = tl_client.get(f"{base_url}api/log/exporthtml/{other_test_id}")
-    runner.check_status("Test share: cannot export other test html", resp, 403)
+    runner.check_status("Test share: cannot export other test html", resp, 404)
 
     resp = tl_client.get(f"{base_url}api/log/export/{other_test_id}")
-    runner.check_status("Test share: cannot export other test zip", resp, 403)
+    runner.check_status("Test share: cannot export other test zip", resp, 404)
 
     resp = tl_client.post(f"{base_url}api/info/{test_id}/publish",
                           content=json.dumps({"publish": "summary"}),
@@ -616,6 +664,12 @@ def run_tests():
     resp = plan_bearer.get(f"{base_url}api/log/{test_id}")
     runner.check_status("Plan JWT Bearer: can view test log", resp, 200)
 
+    resp = plan_bearer.get(f"{base_url}api/log/export/{test_id}")
+    assert_valid_export_zip(runner, "Plan JWT Bearer: can export shared test zip", resp, [test_id])
+
+    resp = plan_bearer.get(f"{base_url}api/log/exporthtml/{test_id}")
+    assert_valid_export_zip(runner, "Plan JWT Bearer: can export shared test html", resp, [test_id])
+
     print("\n--- 2b. Plan JWT as Bearer: denied access ---")
     resp = plan_bearer.get(f"{base_url}api/plan/{other_plan_id}")
     runner.check_status("Plan JWT Bearer: cannot view other plan", resp, 404)
@@ -624,6 +678,21 @@ def run_tests():
     runner.check("Plan JWT Bearer: log of test in other plan returns no entries",
                  resp.status_code == 200 and resp.json() == [],
                  f"HTTP {resp.status_code} body={resp.text[:200]}")
+
+    resp = plan_bearer.get(f"{base_url}api/log/export/{other_test_id}")
+    runner.check_status("Plan JWT Bearer: cannot export other test zip", resp, 404)
+
+    resp = plan_bearer.get(f"{base_url}api/log/exporthtml/{other_test_id}")
+    runner.check_status("Plan JWT Bearer: cannot export other test html", resp, 404)
+
+    resp = plan_bearer.get(f"{base_url}api/log/export/{UNKNOWN_TEST_ID}")
+    runner.check_status("Plan JWT Bearer: export of unknown test zip", resp, 404)
+
+    resp = plan_bearer.get(f"{base_url}api/log/exporthtml/{UNKNOWN_TEST_ID}")
+    runner.check_status("Plan JWT Bearer: export of unknown test html", resp, 404)
+
+    resp = plan_bearer.get(f"{base_url}api/plan/exporthtml/{plan_id}")
+    runner.check_status("Plan JWT Bearer: cannot export shared plan (not in allowlist)", resp, 403)
 
     resp = plan_bearer.post(f"{base_url}api/plan/{plan_id}/share", params={"exp": "1"})
     runner.check_status("Plan JWT Bearer: cannot create share link", resp, 403)
@@ -708,6 +777,21 @@ def run_tests():
     runner.check("Test JWT Bearer: log of test in other plan returns no entries",
                  resp.status_code == 200 and resp.json() == [],
                  f"HTTP {resp.status_code} body={resp.text[:200]}")
+
+    resp = test_bearer.get(f"{base_url}api/log/export/{test_id}")
+    assert_valid_export_zip(runner, "Test JWT Bearer: can export shared test zip", resp, [test_id])
+
+    resp = test_bearer.get(f"{base_url}api/log/exporthtml/{test_id}")
+    assert_valid_export_zip(runner, "Test JWT Bearer: can export shared test html", resp, [test_id])
+
+    resp = test_bearer.get(f"{base_url}api/log/export/{other_test_id}")
+    runner.check_status("Test JWT Bearer: cannot export other test zip", resp, 404)
+
+    resp = test_bearer.get(f"{base_url}api/log/exporthtml/{other_test_id}")
+    runner.check_status("Test JWT Bearer: cannot export other test html", resp, 404)
+
+    resp = test_bearer.get(f"{base_url}api/log/export/{UNKNOWN_TEST_ID}")
+    runner.check_status("Test JWT Bearer: export of unknown test zip", resp, 404)
 
     test_bearer.close()
 
@@ -818,6 +902,62 @@ def run_tests():
 
     resp = noauth_client.get(f"{base_url}api/token")
     runner.check_status("Unauth: token list rejected", resp, 401)
+
+    resp = noauth_client.request("DELETE", f"{base_url}api/plan",
+                                 params={"owner": "nobody", "confirm": "0"})
+    runner.check_status("Unauth: bulk plan delete rejected", resp, 401)
+
+    resp = noauth_client.get(f"{base_url}api/plan/delete-preview", params={"owner": "nobody"})
+    runner.check_status("Unauth: bulk delete preview rejected", resp, 401)
+
+    resp = noauth_client.get(f"{base_url}api/plan/delete-status")
+    runner.check_status("Unauth: bulk delete status rejected", resp, 401)
+
+    resp = noauth_client.post(f"{base_url}api/plan/delete-cancel")
+    runner.check_status("Unauth: bulk delete cancel rejected", resp, 401)
+
+    resp = noauth_client.get(f"{base_url}api/statistics/overview")
+    runner.check_status("Unauth: statistics rejected", resp, 401)
+
+    # `?public=true` is a way PAST the security chain for these two: the public matcher is
+    # GET /api/plan/?*, and `?*` is any one segment - delete-preview and delete-status
+    # included - so the chain permits them and TestPlanApi's isAdmin() is what refuses them.
+    # The 401s above therefore do not prove these are unreachable; these do.
+    resp = noauth_client.get(f"{base_url}api/plan/delete-preview",
+                             params={"public": "true", "owner": "nobody",
+                                     "owner_iss": "https://accounts.google.com"})
+    runner.check_status("Unauth: bulk delete preview rejected as a public request too", resp, 403)
+
+    resp = noauth_client.get(f"{base_url}api/plan/delete-status", params={"public": "true"})
+    runner.check_status("Unauth: bulk delete status rejected as a public request too", resp, 403)
+
+    # the statistics endpoint is not on the public matcher at all, so ?public=true is not
+    # even a way past the chain: still the anonymous 401, never the controller's 403
+    resp = noauth_client.get(f"{base_url}api/statistics/overview", params={"public": "true"})
+    runner.check_status("Unauth: statistics rejected as a public request too", resp, 401)
+
+    resp = noauth_client.get(f"{base_url}api/admin/settings/cmf-chile")
+    runner.check_status("Unauth: server settings read rejected", resp, 401)
+
+    resp = noauth_client.put(f"{base_url}api/admin/settings/cmf-chile", json={"clientId": "attacker"})
+    runner.check_status("Unauth: server settings save rejected", resp, 401)
+
+    # not on the public matcher either, so ?public=true cannot get past the chain
+    resp = noauth_client.get(f"{base_url}api/admin/settings/cmf-chile", params={"public": "true"})
+    runner.check_status("Unauth: server settings read rejected as a public request too", resp, 401)
+
+    # filter-options rides the same matcher, and is deliberately left there: it answers with
+    # the plan REGISTRY - family names, plan names and variant values, the same material
+    # /api/plan/available carries - and with nothing about anybody's data. Pinned so that
+    # stays a decision rather than an accident, body and all.
+    resp = noauth_client.get(f"{base_url}api/plan/filter-options")
+    runner.check_status("Unauth: filter options need authentication", resp, 401)
+
+    resp = noauth_client.get(f"{base_url}api/plan/filter-options", params={"public": "true"})
+    options = resp.json() if resp.status_code == 200 else {}
+    runner.check("Unauth: filter options are public, and are registry data only",
+                 resp.status_code == 200 and set(options) == {"families", "plans", "variants"},
+                 f"HTTP {resp.status_code}, keys={sorted(options)}")
 
     resp = noauth_client.get(f"{base_url}api/favorite-plans")
     runner.check_status("Unauth: favorite plans list rejected", resp, 401)
@@ -978,6 +1118,52 @@ def run_tests():
                              content=json.dumps({"publish": "summary"}),
                              headers={"Content-Type": "application/json"})
     runner.check_status("Publish: non-admin cannot lower publish level", resp, 403)
+
+    # ===================================================================
+    # 4c2. LATEST-RUN STATUS ON /api/plan/{id}
+    # ===================================================================
+    # Each module of the plan response carries the status and result of its
+    # latest run. A run started after the plan was published is not itself
+    # published, so the public view must give that module neither (both null),
+    # exactly as /api/info/{id}?public=true would answer 404 for it.
+    print("\n--- 4c2. Latest-run status on the plan ---")
+    run_plan_id, run_module = create_test_plan(owner_client, base_url, plan_name, config)
+    run_first_id = create_test_from_plan(owner_client, base_url, run_plan_id, run_module)
+    wait_for_test_finished(owner_client, base_url, run_first_id, label="first run")
+    resp = owner_client.post(f"{base_url}api/plan/{run_plan_id}/publish",
+                             content=json.dumps({"publish": "everything"}),
+                             headers={"Content-Type": "application/json"})
+    runner.check_status("Latest run: owner can publish the plan", resp, 200)
+
+    def latest_run_module(resp):
+        if resp.status_code != 200:
+            return {}
+        return next((m for m in resp.json().get("modules", [])
+                     if m.get("testModule") == run_module), {})
+
+    check_client = httpx.Client(verify=verify_ssl, timeout=20)
+    resp = check_client.get(f"{base_url}api/plan/{run_plan_id}?public=true")
+    mod = latest_run_module(resp)
+    runner.check("Latest run: public view shows a published run's status",
+                 bool(mod.get("status")),
+                 f"HTTP {resp.status_code}, module {mod}")
+
+    run_second_id = create_test_from_plan(owner_client, base_url, run_plan_id, run_module)
+    wait_for_test_finished(owner_client, base_url, run_second_id, label="second run")
+
+    resp = owner_client.get(f"{base_url}api/plan/{run_plan_id}")
+    mod = latest_run_module(resp)
+    runner.check("Latest run: owner sees the status of the latest run",
+                 mod.get("instances", [None])[-1] == run_second_id and bool(mod.get("status")),
+                 f"HTTP {resp.status_code}, module {mod}")
+
+    resp = check_client.get(f"{base_url}api/plan/{run_plan_id}?public=true")
+    mod = latest_run_module(resp)
+    runner.check("Latest run: public view hides the status of an unpublished run",
+                 resp.status_code == 200 and mod.get("instances", [None])[-1] == run_second_id
+                 and mod.get("status") is None and mod.get("result") is None,
+                 f"HTTP {resp.status_code}, module {mod}")
+    check_client.close()
 
     # ===================================================================
     # 4d. PLAN DELETION & EVENT_LOG CASCADE
@@ -1358,21 +1544,175 @@ def run_tests():
     resp = owner_client.get(f"{base_url}api/plan/info/this-plan-does-not-exist")
     runner.check_status("Metadata: unknown plan name returns 404", resp, 404)
 
-    # spec_links is public only with ?public — probe it unauthenticated to prove that
-    resp = unauthenticated_get(base_url, "api/ui/spec_links", verify_ssl, params={"public": "true"})
-    body = resp.json() if resp.status_code == 200 else None
-    runner.check("Metadata: spec_links?public is publicly reachable and returns a mapping",
-                 isinstance(body, dict) and len(body) > 0,
-                 f"HTTP {resp.status_code}")
+    # the spec-link maps are public only with ?public — probe them unauthenticated to prove that
+    for endpoint in ("spec_links", "spec_section_links"):
+        resp = unauthenticated_get(base_url, f"api/ui/{endpoint}", verify_ssl, params={"public": "true"})
+        body = resp.json() if resp.status_code == 200 else None
+        runner.check(f"Metadata: {endpoint}?public is publicly reachable and returns a mapping",
+                     isinstance(body, dict) and len(body) > 0,
+                     f"HTTP {resp.status_code}")
 
-    resp = unauthenticated_get(base_url, "api/ui/spec_links", verify_ssl)
-    runner.check_status("Metadata: spec_links without ?public is denied", resp, 401)
+        resp = unauthenticated_get(base_url, f"api/ui/{endpoint}", verify_ssl)
+        runner.check_status(f"Metadata: {endpoint} without ?public is denied", resp, 401)
 
     # the mdoc IACA root is deliberately public: testers configure it as a trust anchor
     resp = unauthenticated_get(base_url, "mdoc-iaca-root.pem", verify_ssl)
     runner.check("Metadata: mdoc IACA root cert is publicly reachable as PEM",
                  resp.status_code == 200 and "BEGIN CERTIFICATE" in resp.text,
                  f"HTTP {resp.status_code}")
+
+    # ===================================================================
+    # 4h. BULK PLAN DELETE (ADMIN ONLY)
+    # ===================================================================
+    # Only the denials can be proved here: an API token never carries ROLE_ADMIN
+    # (ApiTokenAuthenticationProvider grants ROLE_USER, and TokenApi refuses to mint a token
+    # for an admin at all), so this harness cannot reach the allowed path however it
+    # authenticates. That half is covered by the Java session tests.
+    print("\n--- 4h. Bulk plan delete (admin only) ---")
+
+    # both halves of the account: a sub names one only within the issuer that minted it, and
+    # this is the scope the delete runs on, so the server refuses a half pair outright
+    bulk_owner = {"owner": user_info.get("sub", "nobody"),
+                  "owner_iss": user_info.get("iss", "https://accounts.google.com")}
+    bulk_params = {**bulk_owner, "confirm": "0"}
+
+    resp = owner_client.request("DELETE", f"{base_url}api/plan", params=bulk_params)
+    runner.check_status("Bulk delete: token user cannot delete plans in bulk", resp, 403)
+
+    resp = owner_client.get(f"{base_url}api/plan/delete-preview", params=bulk_owner)
+    runner.check_status("Bulk delete: token user cannot preview a bulk delete", resp, 403)
+
+    resp = owner_client.get(f"{base_url}api/plan/filter-options")
+    runner.check_status("Filter options: readable by any authenticated user", resp, 200)
+
+    resp = owner_client.get(f"{base_url}api/plan/delete-status")
+    runner.check_status("Bulk delete: token user cannot read the job status", resp, 403)
+
+    resp = owner_client.post(f"{base_url}api/plan/delete-cancel")
+    runner.check_status("Bulk delete: token user cannot cancel a job", resp, 403)
+
+    # a private link user is denied everything outside its allowlist, and this is not in it
+    bulk_pl_client = authenticate_private_link(base_url, plan_jwt, verify_ssl)
+    resp = bulk_pl_client.request("DELETE", f"{base_url}api/plan", params=bulk_params)
+    runner.check_status("Bulk delete: private link user cannot delete plans in bulk", resp, 403)
+    bulk_pl_client.close()
+
+    # none of that deleted anything
+    resp = owner_client.get(f"{base_url}api/plan/{plan_id}")
+    runner.check_status("Bulk delete: the plan is still there after every denial", resp, 200)
+
+    # half an account is refused rather than half applied, on the listing and the delete
+    # alike: a bare sub would mean "everyone with that sub, whoever logged them in"
+    resp = owner_client.get(f"{base_url}api/plan", params={"owner": bulk_owner["owner"]})
+    runner.check_status("Owner filter: a sub without its issuer is refused", resp, 400)
+
+    resp = owner_client.get(f"{base_url}api/plan", params={"owner_iss": bulk_owner["owner_iss"]})
+    runner.check_status("Owner filter: an issuer without a sub is refused", resp, 400)
+
+    # the owner filter narrows a listing and can never widen it
+    if token_2:
+        user_b = second_user_client()
+        resp = user_b.get(f"{base_url}api/plan", params=bulk_owner)
+        ids = _row_ids(resp)
+        runner.check("Bulk delete: ?owner= cannot list another user's plans",
+                     resp.status_code == 200 and ids is not None and plan_id not in ids,
+                     f"HTTP {resp.status_code}, ids={ids}")
+        user_b.close()
+
+    # ===================================================================
+    # 4i. STATISTICS (ADMIN ONLY)
+    # ===================================================================
+    # GET /api/statistics/overview is listed on the API chain's matcher and the controller
+    # makes the admin decision itself, as TokenApi does. As with the bulk delete, only the
+    # denials can be proved here: an API token never carries ROLE_ADMIN.
+    print("\n--- 4i. Statistics (admin only) ---")
+
+    resp = owner_client.get(f"{base_url}api/statistics/overview")
+    runner.check_status("Statistics: token user cannot read the overview", resp, 403)
+
+    # refused before the parameter is looked at, so nothing is recomputed on a stranger's say-so
+    resp = owner_client.get(f"{base_url}api/statistics/overview", params={"refresh": "true"})
+    runner.check_status("Statistics: token user cannot force a recompute", resp, 403)
+
+    if token_2:
+        stats_user_b = second_user_client()
+        resp = stats_user_b.get(f"{base_url}api/statistics/overview")
+        runner.check_status("Statistics: second token user cannot read the overview", resp, 403)
+        stats_user_b.close()
+
+    # a private link user is denied everything outside its allowlist, and this is not in it
+    stats_pl_client = authenticate_private_link(base_url, plan_jwt, verify_ssl)
+    resp = stats_pl_client.get(f"{base_url}api/statistics/overview")
+    runner.check_status("Statistics: private link user cannot read the overview", resp, 403)
+    stats_pl_client.close()
+
+    # nor is a share link JWT sent as a bearer token, for either kind of link
+    stats_plan_bearer = bearer_client(base_url, plan_jwt, verify_ssl)
+    resp = stats_plan_bearer.get(f"{base_url}api/statistics/overview")
+    runner.check_status_in("Statistics: plan JWT bearer cannot read the overview", resp, {401, 403})
+    stats_plan_bearer.close()
+    stats_test_bearer = bearer_client(base_url, test_jwt, verify_ssl)
+    resp = stats_test_bearer.get(f"{base_url}api/statistics/overview")
+    runner.check_status_in("Statistics: test JWT bearer cannot read the overview", resp, {401, 403})
+    stats_test_bearer.close()
+
+    # /statistics.html is gated to ROLE_ADMIN on the OIDC chain. An anonymous request is sent
+    # to login like any other page; the authenticated non-admin 403 needs a browser session,
+    # which this harness cannot make (the page chain ignores bearer tokens), so only the
+    # redirect is proved here.
+    resp = unauthenticated_get(base_url, "statistics.html", verify_ssl)
+    runner.check("Statistics: anonymous page request is sent to login",
+                 resp.status_code == 302 and "login" in resp.headers.get("Location", ""),
+                 f"HTTP {resp.status_code}, Location: {resp.headers.get('Location', 'none')}")
+
+    # ===================================================================
+    # 4j. SERVER SETTINGS (ADMIN ONLY)
+    # ===================================================================
+    # /api/admin/settings/** holds the operator's Chile CMF Directorio credentials. The controller
+    # makes the admin decision itself; as with statistics only the denials can be proved here,
+    # because an API token never carries ROLE_ADMIN. A refused save must not reach the store, so
+    # each PUT sends a value that would be visible if it had been saved.
+    print("\n--- 4j. Server settings (admin only) ---")
+
+    settings_url = f"{base_url}api/admin/settings/cmf-chile"
+    hostile_settings = {"clientId": "security-test-should-not-be-saved"}
+
+    resp = owner_client.get(settings_url)
+    runner.check_status("Settings: token user cannot read the server settings", resp, 403)
+
+    resp = owner_client.put(settings_url, json=hostile_settings)
+    runner.check_status("Settings: token user cannot save the server settings", resp, 403)
+
+    if token_2:
+        settings_user_b = second_user_client()
+        resp = settings_user_b.get(settings_url)
+        runner.check_status("Settings: second token user cannot read the server settings", resp, 403)
+        settings_user_b.close()
+
+    settings_pl_client = authenticate_private_link(base_url, plan_jwt, verify_ssl)
+    resp = settings_pl_client.get(settings_url)
+    runner.check_status("Settings: private link user cannot read the server settings", resp, 403)
+    resp = settings_pl_client.put(settings_url, json=hostile_settings)
+    runner.check_status("Settings: private link user cannot save the server settings", resp, 403)
+    settings_pl_client.close()
+
+    settings_plan_bearer = bearer_client(base_url, plan_jwt, verify_ssl)
+    resp = settings_plan_bearer.get(settings_url)
+    runner.check_status_in("Settings: plan JWT bearer cannot read the server settings", resp, {401, 403})
+    resp = settings_plan_bearer.put(settings_url, json=hostile_settings)
+    runner.check_status_in("Settings: plan JWT bearer cannot save the server settings", resp, {401, 403})
+    settings_plan_bearer.close()
+    settings_test_bearer = bearer_client(base_url, test_jwt, verify_ssl)
+    resp = settings_test_bearer.get(settings_url)
+    runner.check_status_in("Settings: test JWT bearer cannot read the server settings", resp, {401, 403})
+    settings_test_bearer.close()
+
+    # /settings.html is gated to ROLE_ADMIN on the OIDC chain, like /statistics.html: only the
+    # anonymous redirect to login can be proved without a browser session.
+    resp = unauthenticated_get(base_url, "settings.html", verify_ssl)
+    runner.check("Settings: anonymous page request is sent to login",
+                 resp.status_code == 302 and "login" in resp.headers.get("Location", ""),
+                 f"HTTP {resp.status_code}, Location: {resp.headers.get('Location', 'none')}")
 
     # ===================================================================
     # 5. API TOKEN LIFECYCLE

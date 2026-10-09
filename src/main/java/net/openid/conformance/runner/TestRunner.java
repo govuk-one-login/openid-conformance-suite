@@ -28,6 +28,7 @@ import net.openid.conformance.info.TestPlanService;
 import net.openid.conformance.logging.EventLog;
 import net.openid.conformance.logging.TestInstanceEventLog;
 import net.openid.conformance.security.AuthenticationFacade;
+import net.openid.conformance.settings.ServerSettingsReader;
 import net.openid.conformance.testmodule.DataUtils;
 import net.openid.conformance.testmodule.OIDFJSON;
 import net.openid.conformance.testmodule.TestFailureException;
@@ -146,6 +147,9 @@ public class TestRunner implements DataUtils {
 
 	@Autowired
 	private TestStatusWaiterService testStatusWaiterService;
+
+	@Autowired
+	private ServerSettingsReader serverSettingsReader;
 
 	private ExecutorService executorService = Executors.newCachedThreadPool();
 	private ExecutorCompletionService<Object> executorCompletionService = new ExecutorCompletionService<>(executorService);
@@ -824,6 +828,7 @@ public class TestRunner implements DataUtils {
 		// calls setStatusInternal(CREATED) internally. The publish for CREATED is null-safe but
 		// every subsequent setStatusInternal call expects the field populated.
 		module.setTestStatusWaiterService(testStatusWaiterService);
+		module.setServerSettingsReader(serverSettingsReader);
 
 		// pass in all the components for this test module to execute
 		module.setProperties(id, owner, wrappedEventLog, browser, testInfo, executionManager, imageService);
@@ -853,6 +858,10 @@ public class TestRunner implements DataUtils {
 			bmap.put("visited", browser.getVisited());
 			bmap.put("visitedUrlsWithMethod", browser.getVisitedUrlsWithMethod());
 			bmap.put("runners", browser.getWebRunners());
+			// #1884 - lets the log-detail page surface an actionable "upload an
+			// image" prompt near the top of the page (mirroring the URL-visit
+			// prompt) instead of only via the buried overflow-menu action.
+			bmap.put("uploadsRequired", imageService.getRemainingPlaceholders(test.getId(), true).size());
 			map.put("browser", bmap);
 		}
 		return map;

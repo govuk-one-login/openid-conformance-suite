@@ -27,8 +27,6 @@ import net.openid.conformance.condition.as.CheckForUnexpectedClaimsInRequestObje
 import net.openid.conformance.condition.as.CheckNonceMaximumLength;
 import net.openid.conformance.condition.as.CheckPkceCodeVerifier;
 import net.openid.conformance.condition.as.CheckStateLength;
-import net.openid.conformance.condition.as.CopyAccessTokenToClientCredentialsField;
-import net.openid.conformance.condition.as.CopyAccessTokenToDpopClientCredentialsField;
 import net.openid.conformance.condition.as.CreateAuthorizationCode;
 import net.openid.conformance.condition.as.CreateAuthorizationEndpointResponseParams;
 import net.openid.conformance.condition.as.CreateAuthorizationServerDpopNonce;
@@ -47,7 +45,6 @@ import net.openid.conformance.condition.as.EnsureAuthorizationRequestContainsSta
 import net.openid.conformance.condition.as.EnsureClientCertificateMatches;
 import net.openid.conformance.condition.as.EnsureClientIdInAuthorizationRequestParametersMatchRequestObject;
 import net.openid.conformance.condition.as.EnsureMatchingClientId;
-import net.openid.conformance.condition.as.EnsurePAREndpointRequestDoesNotContainRequestUriParameter;
 import net.openid.conformance.condition.as.EnsureResponseTypeIsCode;
 import net.openid.conformance.condition.as.ExtractClientCertificateFromRequestHeaders;
 import net.openid.conformance.condition.as.ExtractParAuthorizationCodeDpopBindingKey;
@@ -55,8 +52,7 @@ import net.openid.conformance.condition.as.ExtractRequestedScopes;
 import net.openid.conformance.condition.as.ExtractServerSigningAlg;
 import net.openid.conformance.condition.as.FAPI2AddRequestObjectSigningAlgValuesSupportedToServerConfiguration;
 import net.openid.conformance.condition.as.FAPI2AddTokenEndpointAuthSigningAlgValuesSupportedToServer;
-import net.openid.conformance.condition.as.FAPIEnsureMinimumClientKeyLength;
-import net.openid.conformance.condition.as.FAPIEnsureMinimumServerKeyLength;
+import net.openid.conformance.condition.as.FAPI2FinalEnsureMinimumServerKeyLength;
 import net.openid.conformance.condition.as.FilterUserInfoForScopes;
 import net.openid.conformance.condition.as.GenerateAttestationChallenge;
 import net.openid.conformance.condition.as.GenerateAttestationChallengeResponse;
@@ -77,20 +73,14 @@ import net.openid.conformance.condition.as.ValidateRefreshToken;
 import net.openid.conformance.condition.as.par.CreatePAREndpointResponse;
 import net.openid.conformance.condition.as.par.EnsureAuthorizationRequestContainsOnlyExpectedParamsWhenUsingPAR;
 import net.openid.conformance.condition.as.par.EnsureAuthorizationRequestDoesNotContainRequestWhenUsingPAR;
-import net.openid.conformance.condition.as.par.EnsureRequestObjectContainsCodeChallengeWhenUsingPAR;
-import net.openid.conformance.condition.as.par.ExtractRequestObjectFromPAREndpointRequest;
 import net.openid.conformance.condition.client.AbstractCheckEndpointContentTypeReturned;
 import net.openid.conformance.condition.client.AugmentRealJwksWithDecoys;
 import net.openid.conformance.condition.client.EnsureIncomingRequestBodyIsEmpty;
 import net.openid.conformance.condition.client.EnsureIncomingUrlQueryIsEmpty;
 import net.openid.conformance.condition.client.EnsureKeyAttestationTrustAnchorConfigured;
-import net.openid.conformance.condition.client.ExtractJWKsFromStaticClientConfiguration;
-import net.openid.conformance.condition.client.GetStaticClient2Configuration;
-import net.openid.conformance.condition.client.GetStaticClientConfiguration;
-import net.openid.conformance.condition.common.CheckDistinctKeyIdValueInClientJWKs;
 import net.openid.conformance.condition.common.CheckDistinctKeyIdValueInServerJWKs;
 import net.openid.conformance.condition.common.CheckServerConfiguration;
-import net.openid.conformance.condition.common.EnsureIncomingTls12WithSecureCipherOrTls13;
+import net.openid.conformance.condition.common.EnsureIncomingTls12WithBCP195SecureCipherOrTls13;
 import net.openid.conformance.condition.common.EnsureIncomingTls13;
 import net.openid.conformance.condition.common.RARSupport;
 import net.openid.conformance.condition.common.RARSupport.EnsureEffectiveAuthorizationEndpointRequestContainsValidRAR;
@@ -305,6 +295,24 @@ public abstract class AbstractVCIWalletTest extends net.openid.conformance.fapi2
 
 	protected VCICredentialOfferParameterVariant vciCredentialOfferParameterVariantType;
 
+	/**
+	 * Developer knob, deliberately not a configuration field: with {@code issueToSecondClient}
+	 * set in the test configuration, the emulated issuer serves a second client after the first
+	 * credential was delivered instead of finishing, and, in the issuer-initiated flow, presents
+	 * that client a credential offer of its own. It lets CI pair this module with the issuer
+	 * multiple-clients module; a wallet under certification has no second client to serve.
+	 */
+	protected boolean issueToSecondClient;
+
+	protected boolean secondClientRoundStarted;
+
+	/**
+	 * How long after the first credential the second client's offer is presented. The wallet
+	 * under test finishes processing the first credential meanwhile, so the offer reaches it
+	 * once it is waiting for one rather than while it is still sending its notification.
+	 */
+	protected static final int SECOND_CLIENT_OFFER_DELAY_SECONDS = 10;
+
 	protected VCI1FinalCredentialFormat vciCredentialFormat;
 
 	protected VCICredentialIssuanceMode vciCredentialIssuanceMode;
@@ -335,6 +343,10 @@ public abstract class AbstractVCIWalletTest extends net.openid.conformance.fapi2
 
 		if (config.has("maxWaitForAdditionalRequestSeconds")) {
 			maxWaitForAdditionalRequestSeconds = OIDFJSON.getLong(config.get("maxWaitForAdditionalRequestSeconds"));
+		}
+
+		if (config.has("issueToSecondClient")) {
+			issueToSecondClient = OIDFJSON.getBoolean(config.get("issueToSecondClient"));
 		}
 
 		if (config.has("maxWaitForNotificationSeconds")) {
@@ -371,9 +383,9 @@ public abstract class AbstractVCIWalletTest extends net.openid.conformance.fapi2
 		//this must come before configureResponseModeSteps due to JARM signing_algorithm dependency
 		configureServerJWKS();
 
-		call(condition(AddResponseTypeCodeToServerConfiguration.class).requirement("FAPI2-SP-FINAL-5.3.2.2-2.1"));
-		call(condition(AddIssSupportedToServerConfiguration.class).requirement("FAPI2-SP-FINAL-5.3.2.2-2.7"));
-		call(condition(AddCodeChallengeMethodToServerConfiguration.class).requirement("FAPI2-SP-FINAL-5.3.2.2-2.5"));
+		call(condition(AddResponseTypeCodeToServerConfiguration.class).requirement("FAPI2-SP-FINAL-5.3.2.2-1"));
+		call(condition(AddIssSupportedToServerConfiguration.class).requirement("FAPI2-SP-FINAL-5.3.2.2-7"));
+		call(condition(AddCodeChallengeMethodToServerConfiguration.class).requirement("FAPI2-SP-FINAL-5.3.2.2-5"));
 
 		callAndStopOnFailure(ExtractServerSigningAlg.class);
 
@@ -386,7 +398,7 @@ public abstract class AbstractVCIWalletTest extends net.openid.conformance.fapi2
 		callAndStopOnFailure(VCIEnsureCredentialSigningCertificateIsNotSelfSigned.class, "HAIP-6.1.1");
 
 		if (vciGrantType == VCIGrantType.AUTHORIZATION_CODE) {
-			callAndStopOnFailure(VCIGenerateIssuerState.class, "OID4VCI-1FINAL-5.1.3-2.1");
+			callAndStopOnFailure(VCIGenerateIssuerState.class, "OID4VCI-1FINAL-5.1.3");
 		}
 
 		vciAuthorizationCodeFlowVariant = getVariant(VCIWalletAuthorizationCodeFlowVariant.class);
@@ -446,7 +458,7 @@ public abstract class AbstractVCIWalletTest extends net.openid.conformance.fapi2
 
 		callAndStopOnFailure(CheckServerConfiguration.class);
 
-		callAndStopOnFailure(FAPIEnsureMinimumServerKeyLength.class, "FAPI2-SP-FINAL-5.4.1-2.2.1", "FAPI2-SP-FINAL-5.4.1-2.3.1");
+		callAndStopOnFailure(FAPI2FinalEnsureMinimumServerKeyLength.class, "FAPI2-SP-FINAL-5.4.1-2", "FAPI2-SP-FINAL-5.4.1-3");
 
 		callAndStopOnFailure(LoadUserInfo.class);
 
@@ -475,7 +487,7 @@ public abstract class AbstractVCIWalletTest extends net.openid.conformance.fapi2
 
 		addTokenStatusListAggregationEndpointToOauthServerMetadata();
 
-		callAndContinueOnFailure(VCIAddOpenIdCredentialToAuthorizationDetailsSupportedIfScopeIsMissing.class, ConditionResult.FAILURE, "OID4VCI-1FINAL-12.2.4-2.11.2.2");
+		callAndContinueOnFailure(VCIAddOpenIdCredentialToAuthorizationDetailsSupportedIfScopeIsMissing.class, ConditionResult.FAILURE, "OID4VCI-1FINAL-12.2.4");
 
 		if (isChallengeEndpointSupported()) {
 			String baseUrl = env.getString("base_url");
@@ -562,40 +574,16 @@ public abstract class AbstractVCIWalletTest extends net.openid.conformance.fapi2
 		return supportedCredentials;
 	}
 
-	/**
-	 * will be called at the end of configure
-	 */
 	@Override
 	protected void onConfigurationCompleted() {
-		if (requireAuthorizationServerEndpointDpopNonce()) {
-			callAndContinueOnFailure(CreateAuthorizationServerDpopNonce.class, ConditionResult.INFO);
-		}
-		if (requireResourceServerEndpointDpopNonce()) {
-			callAndContinueOnFailure(CreateResourceServerDpopNonce.class, ConditionResult.INFO);
-		}
+		super.onConfigurationCompleted();
 
 		callAndContinueOnFailure(CheckDistinctKeyIdValueInServerJWKs.class, ConditionResult.WARNING, "RFC7517-4.5", "FAPI2-SP-FINAL-5.4.2");
 	}
 
 	@Override
-	protected boolean requireAuthorizationServerEndpointDpopNonce() {
-		return isDpopConstrain();
-	}
-
-	@Override
-	protected boolean requireResourceServerEndpointDpopNonce() {
-		return isDpopConstrain();
-	}
-
-	@Override
 	protected void configureClients() {
-		eventLog.startBlock("Verify configuration of first client");
-		callAndStopOnFailure(GetStaticClientConfiguration.class);
-
-		if (usesClientJwks()) {
-			validateClientJwks(false);
-		}
-		validateClientConfiguration();
+		super.configureClients();
 
 		eventLog.endBlock();
 
@@ -604,26 +592,6 @@ public abstract class AbstractVCIWalletTest extends net.openid.conformance.fapi2
 		if (env.getElementFromObject("config", "client2.client_id") != null) {
 			configureSecondClient();
 		}
-	}
-
-	// This is currently unused as FAPI2 doesn't have the encrypted id token tests that
-	// used the second client. We may want to delete it and all the associated references
-	// to the second client if we find no use.
-	@Override
-	protected void configureSecondClient() {
-		eventLog.startBlock("Verify configuration of second client");
-		// extract second client
-		switchToSecondClient();
-		callAndStopOnFailure(GetStaticClient2Configuration.class);
-
-		if (usesClientJwks()) {
-			validateClientJwks(true);
-		}
-		validateClientConfiguration();
-
-		//switch back to the first client
-		unmapClient();
-		eventLog.endBlock();
 	}
 
 	/**
@@ -663,20 +631,10 @@ public abstract class AbstractVCIWalletTest extends net.openid.conformance.fapi2
 	}
 
 	@Override
-	protected void validateClientJwks(boolean isSecondClient) {
-		call(new ValidateJwksSequence("client", "jwks", "client configuration", "RFC7517-1.1"));
-
-		callAndStopOnFailure(ExtractJWKsFromStaticClientConfiguration.class);
-		callAndContinueOnFailure(CheckDistinctKeyIdValueInClientJWKs.class, ConditionResult.FAILURE, "RFC7517-4.5");
-
-		callAndStopOnFailure(FAPIEnsureMinimumClientKeyLength.class, "FAPI2-SP-FINAL-5.4.1-2.2.1", "FAPI2-SP-FINAL-5.4.1-2.3.1");
-	}
-
-	@Override
 	protected void configureServerJWKS() {
 		callAndStopOnFailure(LoadServerJWKs.class);
 		call(new ValidateJwksSequence("server_jwks", null, "server signing keys", "RFC7517-1.1").allowingPrivateKeys());
-		callAndContinueOnFailure(AugmentRealJwksWithDecoys.class, ConditionResult.WARNING, "FAPI2-SP-FINAL-5.4.3-2.3");
+		callAndContinueOnFailure(AugmentRealJwksWithDecoys.class, ConditionResult.WARNING, "FAPI2-SP-FINAL-5.4.3-3");
 		callAndStopOnFailure(SetRsaAltServerJwks.class);
 	}
 
@@ -711,29 +669,6 @@ public abstract class AbstractVCIWalletTest extends net.openid.conformance.fapi2
 		VCIClientProfileBehavior.prepareCredentialOffer(this, vciGrantType, vciAuthorizationCodeFlowVariant,
 			vciCredentialOfferParameterVariantType);
 	}
-
-	@Override
-	public Object handleHttp(String path, HttpServletRequest req, HttpServletResponse res, HttpSession session, JsonObject requestParts) {
-
-		setStatus(Status.RUNNING);
-
-		String requestId = "incoming_request_" + RandomStringUtils.secure().nextAlphanumeric(37);
-
-		env.putObject(requestId, requestParts);
-
-		call(exec().mapKey("client_request", requestId));
-
-		callAndContinueOnFailure(EnsureIncomingTls12WithSecureCipherOrTls13.class, ConditionResult.WARNING, "FAPI2-SP-FINAL-5.2.1-1", "FAPI2-SP-FINAL-5.2.1-2.2");
-		callAndContinueOnFailure(EnsureIncomingTls13.class, ConditionResult.WARNING, "RFC9325-3.1.1");
-
-		call(exec().unmapKey("client_request"));
-
-		setStatus(Status.WAITING);
-
-		return handleClientRequestForPath(requestId, path);
-
-	}
-
 
 	@Override
 	protected Object handleClientRequestForPath(String requestId, String path) {
@@ -822,7 +757,7 @@ public abstract class AbstractVCIWalletTest extends net.openid.conformance.fapi2
 				throw new TestFailureException(getId(), "The credential_offer endpoint must be called over an mTLS secured connection.");
 			}
 
-			return credentialOfferEndpoint(requestId, path);
+			return credentialOfferEndpoint(requestId);
 		} else if (path.equals(DEFERRED_CREDENTIAL_PATH)) {
 
 			if (isMTLSConstrain()) {
@@ -841,25 +776,28 @@ public abstract class AbstractVCIWalletTest extends net.openid.conformance.fapi2
 		throw new TestFailureException(getId(), "Got unexpected HTTP call to " + path);
 	}
 
-	protected Object credentialOfferEndpoint(String requestId, String path) {
+	protected Object credentialOfferEndpoint(String requestId) {
 
 		setStatus(Status.RUNNING);
 
-		call(exec().startBlock("Credential offer endpoint"));
-
-		call(exec().mapKey("token_endpoint_request", requestId));
-
+		// The endpoint itself (block, checks, id-match response) is shared with the
+		// FAPI2SP client tests via runPathDispatch; only the mTLS certificate checks
+		// are wallet-specific (mTLS-constrained wallet plans serve this endpoint on
+		// the mTLS host).
+		ConditionSequence mtlsChecks = null;
 		if (isMTLSConstrain() || profileRequiresMtlsEverywhere) {
-			checkMtlsCertificate();
+			mtlsChecks = new AbstractConditionSequence() {
+				@Override
+				public void evaluate() {
+					call(exec().mapKey("token_endpoint_request", requestId));
+					call(checkMtlsCertificateSequence());
+					call(exec().unmapKey("token_endpoint_request"));
+				}
+			};
 		}
 
-		call(exec().unmapKey("token_endpoint_request"));
-
-		call(exec().mapKey("incoming_request", requestId));
-
-		ResponseEntity<Object> responseEntity = VCIClientProfileBehavior.buildCredentialOfferResponse(env, path);
-
-		call(exec().unmapKey("incoming_request").endBlock());
+		Object responseEntity = runPathDispatch(
+			VCIClientProfileBehavior.buildCredentialOfferDispatch(mtlsChecks), requestId);
 
 		setStatus(Status.WAITING);
 		return responseEntity;
@@ -1316,7 +1254,50 @@ public abstract class AbstractVCIWalletTest extends net.openid.conformance.fapi2
 	 * notification endpoint call before completing or skipping the test.
 	 */
 	protected void onCredentialSent() {
+		if (issueToSecondClient && !secondClientRoundStarted) {
+			secondClientRoundStarted = true;
+			startSecondClientRound();
+			return;
+		}
 		resourceEndpointCallComplete();
+	}
+
+	/**
+	 * Keeps the emulated issuer serving for a second client after the first credential (see
+	 * {@link #issueToSecondClient}). In the issuer-initiated flow a fresh credential offer,
+	 * with its own {@code issuer_state} or pre-authorized code, is presented to the wallet after
+	 * {@link #SECOND_CLIENT_OFFER_DELAY_SECONDS}; the wallet-initiated flow needs nothing, the
+	 * second client starts on its own. The test finishes after the second credential.
+	 */
+	protected void startSecondClientRound() {
+		if (env.getObject("client2") == null) {
+			throw new TestFailureException(getId(),
+				"issueToSecondClient is set in the test configuration, but no second client ('client2') is configured");
+		}
+		if (vciAuthorizationCodeFlowVariant == VCIWalletAuthorizationCodeFlowVariant.ISSUER_INITIATED_DC_API) {
+			throw new TestFailureException(getId(),
+				"issueToSecondClient is not supported with the issuer_initiated_dc_api flow");
+		}
+
+		eventLog.startBlock("Second client");
+		if (vciAuthorizationCodeFlowVariant == VCIWalletAuthorizationCodeFlowVariant.WALLET_INITIATED) {
+			eventLog.log(getName(), "The first client received its credential. The test now waits for the second client "
+				+ "to run its own flow, and finishes after its credential.");
+			eventLog.endBlock();
+			setStatus(Status.WAITING);
+			return;
+		}
+
+		eventLog.log(getName(), "The first client received its credential. A new credential offer is created for the "
+			+ "second client and presented to the wallet in " + SECOND_CLIENT_OFFER_DELAY_SECONDS + " seconds; the offer "
+			+ "of the first client is not valid for it.");
+		if (vciGrantType == VCIGrantType.AUTHORIZATION_CODE) {
+			callAndStopOnFailure(VCIGenerateIssuerState.class, "OID4VCI-1FINAL-5.1.3");
+		}
+		call(VCIClientProfileBehavior.credentialOfferSteps(vciGrantType, vciCredentialOfferParameterVariantType));
+		getBrowser().goToUrl(env.getString("vci", "credential_offer_redirect_url"), null, "GET", SECOND_CLIENT_OFFER_DELAY_SECONDS);
+		eventLog.endBlock();
+		setStatus(Status.WAITING);
 	}
 
 	/**
@@ -1439,8 +1420,12 @@ public abstract class AbstractVCIWalletTest extends net.openid.conformance.fapi2
 			", variant credential_format: " + vciCredentialFormat);
 
 		if ("mso_mdoc".equals(requestedFormat)) {
-			// mdoc format - the doctype is in credential_configuration.doctype
-			callAndStopOnFailure(CreateMdocCredentialForVCI.class, "OID4VCI-1FINALA-G.1");
+			// mdoc format - the doctype is in credential_configuration.doctype. Under HAIP the
+			// MSO references the emulated issuer's status list, matching the SD-JWT branch below;
+			// see the comment there for why this can't go through profileBehavior.
+			String mdocStatusListUri = fapi2Profile == FAPI2FinalOPProfile.VCI_HAIP
+				? VCIHaipClientProfileBehavior.buildStatusListUri(env) : null;
+			callAndStopOnFailure(new CreateMdocCredentialForVCI(mdocStatusListUri), "OID4VCI-1FINALA-G.1");
 		} else {
 			// SD-JWT VC format (dc+sd-jwt or default). The HAIP status_list reference is
 			// shared with the FAPI2SP-outer dispatch via the static builder so both paths
@@ -1467,7 +1452,7 @@ public abstract class AbstractVCIWalletTest extends net.openid.conformance.fapi2
 
 		call(exec().mapKey("client_request", requestId));
 
-		callAndContinueOnFailure(EnsureIncomingTls12WithSecureCipherOrTls13.class, ConditionResult.WARNING, "FAPI2-SP-FINAL-5.2.1-1", "FAPI2-SP-FINAL-5.2.1-2.2");
+		callAndContinueOnFailure(EnsureIncomingTls12WithBCP195SecureCipherOrTls13.class, ConditionResult.WARNING, "FAPI2-SP-FINAL-5.2.1-1", "FAPI2-SP-FINAL-5.2.1-2", "FAPI2-SP-FINAL-5.2.1-3");
 		callAndContinueOnFailure(EnsureIncomingTls13.class, ConditionResult.WARNING, "RFC9325-3.1.1");
 
 		call(exec().unmapKey("client_request"));
@@ -1586,8 +1571,33 @@ public abstract class AbstractVCIWalletTest extends net.openid.conformance.fapi2
 		if (responseEntity != null) {
 			return responseEntity;
 		}
-		checkResourceEndpointRequest(useClientCredentialsAccessToken);
+		try {
+			checkResourceEndpointRequest(useClientCredentialsAccessToken);
+		} catch (TestFailureException e) {
+			// The access token was refused: missing, invalid, or not bound to the key or certificate
+			// presented. The failure goes into the test result here, as the exception would have
+			// put it; the wallet still gets the answer a resource server gives, so a wallet that
+			// sends a wrong key sees the rejection and can go on, as can a test that sends one on
+			// purpose.
+			ConditionError failure = recordConditionFailure(e);
+			ResponseEntity<?> response = invalidTokenResponse(failure.getMessage());
+			setStatus(Status.WAITING);
+			return response;
+		}
 		return null;
+	}
+
+	/**
+	 * The 401 a resource server answers a rejected access token with (RFC 6750 section 3.1),
+	 * challenging for the token type this test expects.
+	 */
+	protected ResponseEntity<?> invalidTokenResponse(String description) {
+		JsonObject body = new JsonObject();
+		body.addProperty("error", "invalid_token");
+		body.addProperty("error_description", description);
+		HttpHeaders headers = new HttpHeaders();
+		headers.add("WWW-Authenticate", (isDpopConstrain() ? "DPoP" : "Bearer") + " error=\"invalid_token\"");
+		return ResponseEntity.status(HttpStatus.UNAUTHORIZED).headers(headers).contentType(MediaType.APPLICATION_JSON).body(body);
 	}
 
 	@Override
@@ -1637,9 +1647,22 @@ public abstract class AbstractVCIWalletTest extends net.openid.conformance.fapi2
 
 	@Override
 	protected void checkMtlsCertificate() {
-		callAndContinueOnFailure(ExtractClientCertificateFromRequestHeaders.class, ConditionResult.FAILURE);
-		callAndStopOnFailure(CheckForClientCertificate.class, ConditionResult.FAILURE, "FAPI2-SP-FINAL-5.3.2.1-2.5.2.1");
-		callAndContinueOnFailure(EnsureClientCertificateMatches.class, ConditionResult.FAILURE);
+		call(checkMtlsCertificateSequence());
+	}
+
+	/**
+	 * Sequence form of {@link #checkMtlsCertificate()} for callers that embed the checks
+	 * inside their own ConditionSequence (e.g. {@link #credentialOfferEndpoint}).
+	 */
+	protected ConditionSequence checkMtlsCertificateSequence() {
+		return new AbstractConditionSequence() {
+			@Override
+			public void evaluate() {
+				callAndContinueOnFailure(ExtractClientCertificateFromRequestHeaders.class, ConditionResult.FAILURE);
+				callAndStopOnFailure(CheckForClientCertificate.class, ConditionResult.FAILURE, "FAPI2-SP-FINAL-5.3.2.1-4", "FAPI2-SP-FINAL-5.3.2.1-5");
+				callAndContinueOnFailure(EnsureClientCertificateMatches.class, ConditionResult.FAILURE);
+			}
+		};
 	}
 
 	/**
@@ -1688,19 +1711,12 @@ public abstract class AbstractVCIWalletTest extends net.openid.conformance.fapi2
 
 		if (clientAuthType == ClientAuthType.PRIVATE_KEY_JWT) {
 			call(new ValidateClientAuthenticationWithPrivateKeyJWT().
-				replace(ValidateClientAssertionClaims.class, condition(ValidateClientAssertionClaimsForPAREndpoint.class).requirements("PAR-2")).then(condition(ValidateClientAssertionAudClaimIsIssuerAsString.class).onFail(ConditionResult.FAILURE).requirements("FAPI2-SP-FINAL-5.3.3.1-2.5").dontStopOnFailure())
+				replace(ValidateClientAssertionClaims.class, condition(ValidateClientAssertionClaimsForPAREndpoint.class).requirements("PAR-2")).then(condition(ValidateClientAssertionAudClaimIsIssuerAsString.class).onFail(ConditionResult.FAILURE).requirements("FAPI2-SP-FINAL-5.3.3.1-5").dontStopOnFailure())
 			);
 		} else {
 			call(sequence(validateClientAuthenticationSteps));
 		}
 		call(exec().unmapKey("token_endpoint_request"));
-	}
-
-	@Override
-	protected void extractParEndpointRequest() {
-		skipIfElementMissing("par_endpoint_http_request", "body_form_params.request", ConditionResult.INFO, ExtractRequestObjectFromPAREndpointRequest.class, ConditionResult.FAILURE, "PAR-3");
-		callAndStopOnFailure(EnsurePAREndpointRequestDoesNotContainRequestUriParameter.class, "PAR-2.1");
-		skipIfElementMissing("authorization_request_object", "jwe_header", ConditionResult.INFO, ValidateEncryptedRequestObjectHasKid.class, ConditionResult.FAILURE, "OIDCC-10.2", "OIDCC-10.2.1");
 	}
 
 	@Override
@@ -1793,7 +1809,11 @@ public abstract class AbstractVCIWalletTest extends net.openid.conformance.fapi2
 			call(exec().unmapKey("token_endpoint_request"));
 		}
 
-		checkResourceEndpointRequestForVci(false);
+		ResponseEntity<?> errorResponse = checkResourceEndpointRequestForVci(false);
+		if (errorResponse != null) {
+			call(exec().unmapKey("incoming_request").endBlock());
+			return errorResponse;
+		}
 
 		callAndStopOnFailure(FilterUserInfoForScopes.class);
 
@@ -1846,7 +1866,7 @@ public abstract class AbstractVCIWalletTest extends net.openid.conformance.fapi2
 		try {
 			if (clientAuthType == ClientAuthType.PRIVATE_KEY_JWT) {
 				call(new ValidateClientAuthenticationWithPrivateKeyJWT().
-					then(condition(ValidateClientAssertionAudClaimIsIssuerAsString.class).onFail(ConditionResult.FAILURE).requirements("FAPI2-SP-FINAL-5.3.3.1-2.5").dontStopOnFailure())
+					then(condition(ValidateClientAssertionAudClaimIsIssuerAsString.class).onFail(ConditionResult.FAILURE).requirements("FAPI2-SP-FINAL-5.3.3.1-5").dontStopOnFailure())
 				);
 			} else {
 				call(sequence(validateClientAuthenticationSteps));
@@ -1891,8 +1911,6 @@ public abstract class AbstractVCIWalletTest extends net.openid.conformance.fapi2
 			case "authorization_code":
 				// we're doing the authorization code grant for user access
 				return authorizationCodeGrantType(requestId);
-			case "client_credentials":
-				break;
 			case "refresh_token":
 				return refreshTokenGrantType(requestId);
 			case "urn:ietf:params:oauth:grant-type:pre-authorized_code":
@@ -1967,40 +1985,6 @@ public abstract class AbstractVCIWalletTest extends net.openid.conformance.fapi2
 			callAndStopOnFailure(CreateTokenEndpointResponse.class);
 			responseObject = new ResponseEntity<>(env.getObject("token_endpoint_response"), HttpStatus.OK);
 
-			// Create a new DPoP nonce
-			if (requireAuthorizationServerEndpointDpopNonce()) {
-				callAndContinueOnFailure(CreateAuthorizationServerDpopNonce.class, ConditionResult.FAILURE);
-			}
-		}
-
-		call(exec().unmapKey("token_endpoint_request").endBlock());
-
-		setStatus(Status.WAITING);
-
-		return responseObject;
-	}
-
-	@Override
-	protected Object clientCredentialsGrantType(String requestId) {
-
-		senderConstrainTokenRequestHelper.checkTokenRequest();
-		ResponseEntity<Object> responseObject = null;
-		if (isDpopConstrain() && !Strings.isNullOrEmpty(env.getString("token_endpoint_dpop_nonce_error"))) {
-			callAndContinueOnFailure(CreateTokenEndpointDpopErrorResponse.class, ConditionResult.FAILURE);
-			responseObject = new ResponseEntity<>(env.getObject("token_endpoint_response"), headersFromJson(env.getObject("token_endpoint_response_headers")), HttpStatus.valueOf(env.getInteger("token_endpoint_response_http_status").intValue()));
-		} else {
-
-			callAndStopOnFailure(generateSenderConstrainedAccessToken);
-
-			callAndStopOnFailure(CreateTokenEndpointResponse.class);
-
-			// this puts the client credentials specific token into its own box for later
-			if (isMTLSConstrain()) {
-				callAndStopOnFailure(CopyAccessTokenToClientCredentialsField.class);
-			} else {
-				callAndStopOnFailure(CopyAccessTokenToDpopClientCredentialsField.class);
-			}
-			responseObject = new ResponseEntity<>(env.getObject("token_endpoint_response"), HttpStatus.OK);
 			// Create a new DPoP nonce
 			if (requireAuthorizationServerEndpointDpopNonce()) {
 				callAndContinueOnFailure(CreateAuthorizationServerDpopNonce.class, ConditionResult.FAILURE);
@@ -2159,12 +2143,12 @@ public abstract class AbstractVCIWalletTest extends net.openid.conformance.fapi2
 		}
 
 		try {
-			callAndStopOnFailure(EnsureResponseTypeIsCode.class, "FAPI2-SP-FINAL-5.3.2.2-2.1");
+			callAndStopOnFailure(EnsureResponseTypeIsCode.class, "FAPI2-SP-FINAL-5.3.2.2-1");
 
 			skipIfElementMissing("authorization_request_object", "claims", ConditionResult.INFO,
 				CheckForUnexpectedClaimsInRequestObject.class, ConditionResult.WARNING, "RFC6749-4.1.1", "OIDCC-3.1.2.1", "RFC7636-4.3", "OAuth2-RT-2.1", "RFC7519-4.1", "DPOP-10", "RFC8485-4.1", "RFC8707-2.1", "RFC9396-2");
 
-			callAndStopOnFailure(EnsureAuthorizationRequestContainsPkceCodeChallenge.class, "FAPI2-SP-FINAL-5.3.3.2-2.3");
+			callAndStopOnFailure(EnsureAuthorizationRequestContainsPkceCodeChallenge.class, "FAPI2-SP-FINAL-5.3.3.2-3");
 			validateRequestObjectForAuthorizationEndpointRequest();
 		} catch (ConditionError | TestFailureException e) {
 			// Authorization request validation failed — return error redirect
@@ -2176,6 +2160,8 @@ public abstract class AbstractVCIWalletTest extends net.openid.conformance.fapi2
 
 		callAndStopOnFailure(CreateAuthorizationCode.class);
 		env.putLong("authorization_code_created_at", System.currentTimeMillis() / 1000L);
+		// a freshly issued code has not been redeemed, whatever happened to the previous one
+		env.putBoolean("authorization_code_used", false);
 		// Store the client_id the code was issued to, for binding check at token endpoint
 		String authorizedClientId = env.getString(CreateEffectiveAuthorizationRequestParameters.ENV_KEY, "client_id");
 		if (authorizedClientId != null) {
@@ -2289,12 +2275,6 @@ public abstract class AbstractVCIWalletTest extends net.openid.conformance.fapi2
 		return new RedirectView(builder.toUriString(), false, false, false);
 	}
 
-	@Override
-	protected void validateRequestObjectForPAREndpointRequest() {
-		validateRequestObjectCommonChecks();
-		callAndStopOnFailure(EnsureRequestObjectContainsCodeChallengeWhenUsingPAR.class, "FAPI2-SP-FINAL-5.3.2.2-2.5");
-	}
-
 	protected void validateParRedirectUri() {
 		// Check redirect_uri in form params or request object
 		String redirectUri = env.getString("par_endpoint_http_request_params", "redirect_uri");
@@ -2351,7 +2331,7 @@ public abstract class AbstractVCIWalletTest extends net.openid.conformance.fapi2
 		}
 
 		callAndStopOnFailure(AddCodeToAuthorizationEndpointResponseParams.class, "OIDCC-3.3.2.5");
-		callAndStopOnFailure(AddIssToAuthorizationEndpointResponseParams.class, "FAPI2-SP-FINAL-5.3.2.2-2.7");
+		callAndStopOnFailure(AddIssToAuthorizationEndpointResponseParams.class, "FAPI2-SP-FINAL-5.3.2.2-7");
 
 		addCustomValuesToAuthorizationResponse();
 
@@ -2392,7 +2372,11 @@ public abstract class AbstractVCIWalletTest extends net.openid.conformance.fapi2
 
 		call(exec().mapKey("incoming_request", requestId));
 
-		checkResourceEndpointRequestForVci(false);
+		ResponseEntity<?> errorResponse = checkResourceEndpointRequestForVci(false);
+		if (errorResponse != null) {
+			call(exec().unmapKey("incoming_request").endBlock());
+			return errorResponse;
+		}
 
 		callAndStopOnFailure(CreateFapiInteractionIdIfNeeded.class, "FAPI2-IMP-2.1.1");
 

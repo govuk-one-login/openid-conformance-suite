@@ -1,7 +1,7 @@
 import { html } from "lit";
 import { expect, within, waitFor, spyOn, userEvent } from "storybook/test";
-import "./cts-log-entry.js";
-import { __seedSpecLinks, __resetSpecLinks } from "../lib/spec-links.js";
+import { flashEntryArrival } from "./cts-log-entry.js";
+import { __seedSpecLinks, __seedSpecSectionLinks, __resetSpecLinks } from "../lib/spec-links.js";
 
 export default {
   title: "Components/cts-log-entry",
@@ -410,10 +410,11 @@ export const WarningEntry = {
 // The component reads from the cache inside its connectedCallback (which
 // fires synchronously during storyFn render), so seeding has to happen
 // *before* storyFn() — a play function would be too late.
-function withSeededSpecLinks(map) {
+function withSeededSpecLinks(map, sections = {}) {
   return (storyFn) => {
     __resetSpecLinks();
     __seedSpecLinks(map);
+    __seedSpecSectionLinks(sections);
     return storyFn();
   };
 }
@@ -453,9 +454,10 @@ export const SpecLinkResolvesMappedRefsToAnchors = {
       const oidcc = canvasElement.querySelector('a.logRequirement[href*="openid-connect-core"]');
       // Anchor preserves the original requirement text verbatim — no rewrite.
       expect(oidcc.textContent.trim()).toBe("OIDCC-3.1.3.7-6");
-      // URL is longest-prefix-match: prefix URL + suffix.
+      // URL is longest-prefix-match: prefix URL + the section part of the
+      // suffix; the trailing item number is display-only.
       expect(oidcc.getAttribute("href")).toBe(
-        "https://openid.net/specs/openid-connect-core-1_0.html#rfc.section.3.1.3.7-6",
+        "https://openid.net/specs/openid-connect-core-1_0.html#rfc.section.3.1.3.7",
       );
       // Always open in a new tab; the suite stays focused on the failing log.
       expect(oidcc.getAttribute("target")).toBe("_blank");
@@ -470,6 +472,35 @@ export const SpecLinkResolvesMappedRefsToAnchors = {
       expect(rfc).toBeTruthy();
       expect(rfc.getAttribute("href")).toBe("https://tools.ietf.org/html/rfc7517#section-1.1");
     });
+  },
+};
+
+export const SpecLinkSectionLinkWins = {
+  // Confluence-hosted specs put the heading text in the fragment, so the
+  // section-link map overrides the prefix map for those sections.
+  decorators: [
+    withSeededSpecLinks(
+      { "BrazilOBDCR-": "https://example.com/dcr#" },
+      { "BrazilOBDCR-7.1": "https://example.com/dcr#7.1.-Authorization-server" },
+    ),
+  ],
+  render: () => html`
+    <cts-log-entry
+      .entry=${{
+        ...SPEC_LINK_ENTRY,
+        _id: "entry-spec-section-link",
+        requirements: ["BrazilOBDCR-7.1-10", "BrazilOBDCR-7.2-1"],
+      }}
+    ></cts-log-entry>
+  `,
+  async play({ canvasElement }) {
+    await waitFor(() => {
+      expect(canvasElement.querySelectorAll("a.logRequirement").length).toBe(2);
+    });
+    const [section, prefix] = canvasElement.querySelectorAll("a.logRequirement");
+    expect(section.textContent.trim()).toBe("BrazilOBDCR-7.1-10");
+    expect(section.getAttribute("href")).toBe("https://example.com/dcr#7.1.-Authorization-server");
+    expect(prefix.getAttribute("href")).toBe("https://example.com/dcr#7.2");
   },
 };
 
@@ -1068,6 +1099,38 @@ export const UploadFulfilled = {
     const img = canvasElement.querySelector(".logUploadedImage");
     expect(img).toBeTruthy();
     expect(img.getAttribute("src")).toBe(UPLOAD_FULFILLED_ENTRY.img);
+
+    // Without a host that opts in via imageViewable there is no lightbox to
+    // open, so the thumbnail must not be offered as a control.
+    expect(canvasElement.querySelector(".logImageButton")).toBeNull();
+    // The frame lives on the image itself, so it survives without the button.
+    expect(getComputedStyle(img).borderTopWidth).toBe("1px");
+  },
+};
+
+export const UploadFulfilledImageViewable = {
+  render: () =>
+    html`<cts-log-entry .entry=${UPLOAD_FULFILLED_ENTRY} .imageViewable=${true}></cts-log-entry>`,
+  async play({ canvasElement, step }) {
+    await waitFor(() => {
+      expect(canvasElement.querySelector(".logImageButton")).toBeTruthy();
+    });
+
+    await step("clicking the thumbnail dispatches cts-image-view with the screenshot", async () => {
+      /** @type {{ detail: {src: string, alt: string} | null }} */
+      const seen = { detail: null };
+      canvasElement.addEventListener("cts-image-view", (e) => {
+        seen.detail = /** @type {CustomEvent} */ (e).detail;
+      });
+      const btn = canvasElement.querySelector(".logImageButton");
+      expect(btn).toBeTruthy();
+      expect(btn.getAttribute("aria-label")).toContain("View full-size screenshot");
+      await userEvent.click(btn);
+      expect(seen.detail?.src).toBe(UPLOAD_FULFILLED_ENTRY.img);
+      expect(seen.detail?.alt).toBe(
+        canvasElement.querySelector(".logUploadedImage").getAttribute("alt"),
+      );
+    });
   },
 };
 
@@ -1850,9 +1913,14 @@ export const TimestampWithoutReference = {
  * background so the assertion survives token-value changes.
  */
 export const DeepLinkHighlight = {
+  // pointer-events: none keeps the rows out of hit-testing, so the idle
+  // pointer resting over the canvas origin cannot add the .logItem:hover
+  // background to the colours compared below.
   render: () => html`
-    <cts-log-entry .entry=${SUCCESS_ENTRY} reference-id="LOG-HL01" test-id="hl"></cts-log-entry>
-    <cts-log-entry .entry=${SUCCESS_ENTRY} reference-id="LOG-HL02" test-id="hl"></cts-log-entry>
+    <div style="pointer-events: none">
+      <cts-log-entry .entry=${SUCCESS_ENTRY} reference-id="LOG-HL01" test-id="hl"></cts-log-entry>
+      <cts-log-entry .entry=${SUCCESS_ENTRY} reference-id="LOG-HL02" test-id="hl"></cts-log-entry>
+    </div>
   `,
   async play({ canvasElement, step }) {
     const prevHash = window.location.hash;
@@ -1904,6 +1972,56 @@ export const DeepLinkHighlight = {
       if (prevHash) window.location.hash = prevHash;
       else history.replaceState(null, "", window.location.pathname + window.location.search);
     }
+  },
+};
+
+/**
+ * JS-driven arrival flash (flashEntryArrival, exported alongside
+ * scrollEntryIntoView): unlike the :target wash above, this is a one-shot
+ * fade rather than a persistent highlight, and is triggered imperatively —
+ * e.g. by the failure-summary jump-link path in log-detail.js, which has no
+ * URL fragment to key :target off of. Asserts the data-flash-arrival
+ * attribute (and the background it drives) appears immediately and clears
+ * itself afterward with no caller-side cleanup required.
+ */
+export const ArrivalFlash = {
+  // pointer-events: none for the same reason as DeepLinkHighlight: the idle
+  // pointer must not add the .logItem:hover background to the resting colour.
+  render: () =>
+    html`<div style="pointer-events: none">
+      <cts-log-entry .entry=${SUCCESS_ENTRY} test-id="flash"></cts-log-entry>
+    </div>`,
+  async play({ canvasElement }) {
+    const host = await waitFor(() => {
+      const el = canvasElement.querySelector("cts-log-entry");
+      if (!el) throw new Error("cts-log-entry did not render");
+      return el;
+    });
+    const item = host.querySelector(".logItem");
+    if (!item) throw new Error(".logItem did not render");
+    const restingBg = getComputedStyle(item).backgroundColor;
+
+    expect(item.hasAttribute("data-flash-arrival")).toBe(false);
+
+    flashEntryArrival(host);
+
+    expect(item.hasAttribute("data-flash-arrival")).toBe(true);
+    await waitFor(
+      () => {
+        expect(getComputedStyle(item).backgroundColor).not.toBe(restingBg);
+      },
+      { timeout: 2000 },
+    );
+
+    // The flash is a fixed-duration one-shot (~1.6s + a timeout safety net)
+    // that clears itself with no caller action — wait past that window.
+    await waitFor(
+      () => {
+        expect(item.hasAttribute("data-flash-arrival")).toBe(false);
+        expect(getComputedStyle(item).backgroundColor).toBe(restingBg);
+      },
+      { timeout: 3000 },
+    );
   },
 };
 

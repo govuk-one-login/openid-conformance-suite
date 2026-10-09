@@ -28,10 +28,11 @@ import java.util.Map;
 		FAPICIBAID1EnsureAuthorizationRequestWithBindingMessageSucceeds.class,
 		FAPICIBAID1EnsureOtherScopeOrderSucceeds.class,
 		FAPICIBAID1EnsureRequestedExpiryAsStringSucceeds.class,
-		FAPICIBAID1EnsureRequestedExpiryIgnoredForBrazil.class,
+		FAPICIBAID1EnsureRequestedExpiryAboveMaximumIsCappedForBrazil.class,
 
 		// Possible failure case
 		FAPICIBAID1EnsureAuthorizationRequestWithPotentiallyBadBindingMessage.class,
+		FAPICIBAID1EnsureAuthorizationRequestWithUrlBindingMessageWarnsForBrazil.class,
 
 		// Negative tests for request objects
 		FAPICIBAID1EnsureRequestObjectMissingAudFails.class,
@@ -53,6 +54,10 @@ import java.util.Map;
 
 		// Negative tests for hints
 		FAPICIBAID1EnsureAuthorizationRequestWithMultipleHintsFails.class,
+		FAPICIBAID1EnsureAuthorizationRequestWithUserCodeFailsForBrazil.class,
+		FAPICIBAID1EnsureAuthorizationRequestWithInvalidLoginHintFailsForBrazil.class,
+		FAPICIBAID1EnsureRequestedExpiryZeroFailsForBrazil.class,
+		FAPICIBAID1EnsureRequestedExpiryNegativeFailsForBrazil.class,
 
 		// Negative tests for token endpoint
 		FAPICIBAID1EnsureWrongAuthenticationRequestIdInTokenEndpointRequest.class,
@@ -64,8 +69,7 @@ import java.util.Map;
 
 		// private_key_jwt specific tests - not possible to test with mtls
 		FAPICIBAID1EnsureWithoutClientAssertionInTokenEndpointFails.class,
-		FAPICIBAID1EnsureWithoutClientAssertionInBackchannelAuthorizationRequestFails.class,
-		FAPICIBAID1EnsureClientAssertionSignatureAlgorithmInBackchannelAuthorizationRequestIsRS256Fails.class,
+		FAPICIBAID1EnsureInvalidClientAssertionsInBackchannelAuthorizationRequestFail.class,
 		FAPICIBAID1EnsureClientAssertionSignatureAlgorithmInTokenEndpointRequestIsRS256Fails.class,
 		FAPICIBAID1EnsureClientAssertionWithIssAudToTokenEndpointSucceeds.class,
 
@@ -75,6 +79,7 @@ import java.util.Map;
 		FAPICIBAID1PingNotificationEndpointReturns403.class,
 		FAPICIBAID1PingNotificationEndpointReturns401AndRequireServerDoesNotRetry.class,
 		FAPICIBAID1PingNotificationEndpointReturnsRedirectRequest.class,
+		FAPICIBAID1PingNotificationEndpointRetriesAfterTransientErrorForBrazil.class,
 
 		// FAPI specific
 		FAPICIBAID1EnsureBackchannelAuthorizationRequestWithoutRequestFails.class,

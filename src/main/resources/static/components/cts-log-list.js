@@ -24,7 +24,7 @@ const RESULT_BADGE_VARIANTS = {
 const STATUS_BADGE_VARIANTS = {
   RUNNING: "running",
   WAITING: "warn",
-  FINISHED: "skip",
+  FINISHED: "neutral",
   INTERRUPTED: "fail",
 };
 
@@ -244,6 +244,17 @@ const STYLE_TEXT = css`
     flex-direction: column;
     gap: var(--space-1);
   }
+  /* Below 640px rows abut at a 36px pitch so the whole column is tappable
+     with no dead gaps between neighbouring options; desktop keeps the
+     compact rows. */
+  @media (max-width: 640px) {
+    .cts-log-filter-options {
+      gap: 0;
+    }
+    .cts-log-filter-option {
+      min-height: 36px;
+    }
+  }
   .cts-log-filter-option {
     display: flex;
     align-items: center;
@@ -345,6 +356,10 @@ const STYLE_TEXT = css`
   .cts-log-card {
     position: relative;
     display: grid;
+    /* Grid items keep min-width:auto, so a bare auto column would grow to
+       the widest unbreakable token (a variant value) and spill past the
+       card. minmax(0, 1fr) lets the column shrink to the card instead. */
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--space-2);
     padding: var(--space-4);
     background: var(--bg-elev);
@@ -440,8 +455,10 @@ const STYLE_TEXT = css`
   }
   .cts-log-card-meta-item {
     display: inline-flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: var(--space-1);
+    min-width: 0;
   }
   .cts-log-card-meta-key {
     color: var(--fg-soft);
@@ -453,6 +470,9 @@ const STYLE_TEXT = css`
   .cts-log-card-meta-value.is-mono {
     font-family: var(--font-mono);
     font-size: var(--fs-12);
+    /* Variant tokens have no natural break points; they only split when
+       one is wider than the card. */
+    overflow-wrap: anywhere;
   }
   /* Light-DOM anchor: the underline fade (line underline + transparent at
      rest, token color on hover, transition on text-decoration-color) comes
@@ -465,6 +485,7 @@ const STYLE_TEXT = css`
     text-underline-offset: 2px;
     font-family: var(--font-mono);
     font-size: var(--fs-12);
+    overflow-wrap: anywhere;
   }
   /* Nested controls lift above the headline link's ::after overlay so the
      browser routes clicks on them to the control, not the card link. */
@@ -541,15 +562,23 @@ const STYLE_TEXT = css`
   }
   .cts-log-list-config-toolbar {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: var(--space-3);
+    gap: var(--space-2) var(--space-3);
     margin-bottom: var(--space-4);
+  }
+  /* cts-tooltip is display:contents, so the button is the flex item. With
+     margin-left:auto it stays at the row's end when the Test ID leaves room
+     and drops to its own right-aligned row when it does not. */
+  .cts-log-list-config-toolbar > cts-tooltip > cts-button {
+    margin-left: auto;
   }
   .cts-log-list-config-toolbar code {
     font-family: var(--font-mono);
     font-size: var(--fs-13);
-    word-break: break-all;
+    /* The ID only breaks when it is wider than the whole row. */
+    overflow-wrap: anywhere;
   }
 `;
 
@@ -615,9 +644,13 @@ function formatVariant(variant) {
  * current browsers (mirrors the cts-action-overflow constraint).
  *
  * The component fetches up to `MAX_FILTERED_LOGS = 1000` rows once via
- * `/api/log?length=1000` (matching `cts-dashboard`'s stats fetch) and runs
- * all filter / search / sort / pagination logic client-side. Above 1000
- * matches, the truncation hint nudges the user to refine the filter.
+ * `/api/log?length=1000&order=started,desc` and runs all filter / search /
+ * sort / pagination logic client-side. The server sorts so that, when the cap
+ * truncates, the newest tests are the ones kept. Choosing "Started (oldest)"
+ * on a truncated dataset refetches with `order=started,asc`, since the oldest
+ * tests are not in the newest window; every other sort works within the
+ * window that is loaded. Above 1000 matches, the truncation hint says which
+ * window is shown.
  *
  * Light DOM. Scoped CSS is injected once on first connect.
  *
@@ -663,6 +696,13 @@ class CtsLogList extends LitElement {
     this._loading = true;
     this._error = null;
     this._truncated = false;
+    // Which end of the `started` ordering the loaded rows come from: "desc"
+    // is the newest window, "asc" the oldest. Only differs in content from the
+    // other window when `_truncated`.
+    this._loadedOrder = "desc";
+    // Bumped per fetch so a response that a later fetch has superseded (e.g.
+    // two quick sort changes) is dropped rather than rendered.
+    this._fetchSeq = 0;
     this._statusFilter = new Set();
     this._resultFilter = new Set();
     this._searchText = "";
@@ -759,17 +799,35 @@ class CtsLogList extends LitElement {
     this._fetchLogs();
   }
 
+  /**
+   * The `started` direction the server should sort by for the current sort
+   * key: ascending only for "Started (oldest)", so a truncated dataset holds
+   * the tests that sort shows first.
+   * @returns {"asc" | "desc"} The direction to send as `order=started,<dir>`.
+   */
+  _wantedOrder() {
+    return this._sortKey === "started-asc" ? "asc" : "desc";
+  }
+
   async _fetchLogs() {
+    const seq = ++this._fetchSeq;
+    const order = this._wantedOrder();
     this._loading = true;
     this._error = null;
     this._truncated = false;
     try {
-      const url = "/api/log?length=" + MAX_FILTERED_LOGS + (this.isPublic ? "&public=true" : "");
-      const response = await fetch(url);
+      const params = new URLSearchParams({
+        length: String(MAX_FILTERED_LOGS),
+        order: `started,${order}`,
+      });
+      if (this.isPublic) params.set("public", "true");
+      const response = await fetch(`/api/log?${params}`);
+      if (seq !== this._fetchSeq) return;
       if (!response.ok) {
         throw new Error(`Failed to load logs (HTTP ${response.status})`);
       }
       const payload = await response.json();
+      if (seq !== this._fetchSeq) return;
       // Accept both PaginationResponse envelope ({ draw, recordsTotal,
       // recordsFiltered, data }) and a raw array, matching the dual-shape
       // handling in cts-dashboard / cts-plan-list.
@@ -781,17 +839,28 @@ class CtsLogList extends LitElement {
       const hasTotal = typeof payload?.recordsTotal === "number";
       const total = hasTotal ? payload.recordsTotal : data.length;
       this._logs = data;
+      this._loadedOrder = order;
       // Only fall back to "data filled the cap" when the response had no
       // authoritative total. A response with `recordsTotal === data.length`
       // is the canonical signal that the dataset is complete, so an exact
       // 1000-row dataset must not raise the truncation hint.
       this._truncated = hasTotal ? total > data.length : data.length >= MAX_FILTERED_LOGS;
+      // The sort selector stays usable while this fetch is in flight, and a
+      // change made then cannot refetch because `_truncated` is only known
+      // now. If it asked for the other end of a truncated dataset, fetch that.
+      if (this._truncated && order !== this._wantedOrder()) {
+        this._fetchLogs();
+        return;
+      }
       this._resolvePlanNames(data);
     } catch (err) {
+      if (seq !== this._fetchSeq) return;
       this._error = err instanceof Error ? err.message : String(err);
       this._logs = [];
     } finally {
-      this._loading = false;
+      // A superseded request must not clear the loading state the request that
+      // superseded it set.
+      if (seq === this._fetchSeq) this._loading = false;
     }
   }
 
@@ -908,6 +977,12 @@ class CtsLogList extends LitElement {
   _handleSortChange(event) {
     this._sortKey = event.target.value;
     this._resetPagination();
+    // An untruncated dataset is complete, so any sort is client-side. A
+    // truncated one only holds one end of the `started` ordering; fetch the
+    // other end when the new sort needs it.
+    if (this._truncated && this._wantedOrder() !== this._loadedOrder) {
+      this._fetchLogs();
+    }
   }
 
   _toggleSetMember(set, value) {
@@ -1219,8 +1294,8 @@ class CtsLogList extends LitElement {
     const publicSuffix = this.isPublic ? "&public=true" : "";
     const href = `log-detail.html?log=${encodeURIComponent(log.testId)}${publicSuffix}`;
     const variantString = formatVariant(log.variant);
-    const statusVariant = STATUS_BADGE_VARIANTS[log.status] || "skip";
-    const resultVariant = RESULT_BADGE_VARIANTS[log.result] || "skip";
+    const statusVariant = STATUS_BADGE_VARIANTS[log.status] || "neutral";
+    const resultVariant = RESULT_BADGE_VARIANTS[log.result] || "neutral";
     const showOwner = !this.isPublic && this.isAdmin && log.owner;
     const showConfig = !this.isPublic;
     const planHref = log.planId
@@ -1482,7 +1557,8 @@ class CtsLogList extends LitElement {
         ${this._truncated
           ? html`
               <p class="cts-log-list-truncation" data-testid="log-list-truncation">
-                Showing the first ${MAX_FILTERED_LOGS} matches. Refine the filter to narrow further.
+                Showing the ${this._loadedOrder === "asc" ? "oldest" : "newest"}
+                ${MAX_FILTERED_LOGS.toLocaleString()} tests. Refine the filter to narrow further.
               </p>
             `
           : nothing}

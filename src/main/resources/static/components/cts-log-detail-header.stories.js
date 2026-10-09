@@ -696,7 +696,10 @@ export const WaitingHeroWithInstructions = {
       // #1862: WAITING means the test is already running and paused on an
       // external event or a user action described in the hero — a Start
       // button here would reload the page (or 404) and mislead the user.
-      expect(canvasElement.querySelector('[data-testid="status-bar-primary"]')).toBeNull();
+      // The bar's primary is Stop, the one action a paused test supports.
+      const primary = canvasElement.querySelector('[data-testid="status-bar-primary"]');
+      expect(primary).toBeTruthy();
+      expect(primary.getAttribute("label")).toBe("Stop");
       expect(canvasElement.textContent).not.toContain("Start Test");
     });
 
@@ -1286,12 +1289,25 @@ export const StatusBarWaiting = {
       expect(bar.textContent).not.toContain("Waiting for user input");
     });
 
-    await step("the bar carries NO primary action while WAITING", async () => {
+    await step("the bar's primary is Stop, never Start, while WAITING", async () => {
       // #1862: a WAITING test is already running — the old Start button
       // here just reloaded the page (or 404'd on visit-URL tests). Start
-      // belongs exclusively to the CONFIGURED (needs-start) phase.
-      expect(bar.querySelector('[data-testid="status-bar-primary"]')).toBeNull();
+      // belongs exclusively to the CONFIGURED (needs-start) phase. Stop is
+      // offered because a test paused on an external event is the one a
+      // user gives up on, and the runner acts on a stop request only while
+      // the test is WAITING.
+      const primary = bar.querySelector('[data-testid="status-bar-primary"]');
+      expect(primary).toBeTruthy();
+      expect(primary.getAttribute("label")).toBe("Stop");
       expect(within(bar).queryByText(/Start Test/)).toBeNull();
+    });
+
+    await step("clicking the bar primary fires cts-stop-test", async () => {
+      const stopHandler = fn();
+      canvasElement.addEventListener("cts-stop-test", stopHandler);
+      await userEvent.click(innerButton(canvasElement, "status-bar-primary"));
+      expect(stopHandler).toHaveBeenCalledOnce();
+      expect(stopHandler.mock.calls[0][0].detail.testId).toBe(WAITING_TEST.testId);
     });
 
     await step("test name leads .ctsStatusBarLeft", async () => {
@@ -1362,7 +1378,7 @@ export const StatusBarFinishedPassed = {
 
     await step("PASSED + FINISHED badges and the Repeat primary render", async () => {
       expect(bar.querySelector('cts-badge[variant="pass"][label="PASSED"]')).toBeTruthy();
-      expect(bar.querySelector('cts-badge[variant="skip"][label="FINISHED"]')).toBeTruthy();
+      expect(bar.querySelector('cts-badge[variant="neutral"][label="FINISHED"]')).toBeTruthy();
       expect(within(bar).getByText(/Repeat/)).toBeInTheDocument();
     });
 
@@ -1520,6 +1536,28 @@ export const StatusBarOverflowSecondaryActions = {
         ]),
       );
     });
+  },
+};
+
+// #1884 / #1915 — the overflow menu's "Upload Images" row should count
+// outstanding placeholders once fed live data, instead of always showing the
+// bare label (uploadsRequired previously read the always-empty
+// testInfo.results, so the count never rendered in production).
+export const StatusBarOverflowUploadCount = {
+  render: () =>
+    html`<cts-log-detail-header
+      .testInfo=${COMPLETED_TEST}
+      .uploadsRequired=${2}
+    ></cts-log-detail-header>`,
+  async play({ canvasElement }) {
+    const overflow = await waitFor(() => {
+      const el = canvasElement.querySelector('[data-testid="status-bar-overflow"]');
+      if (!el) throw new Error("status-bar-overflow not yet rendered");
+      return /** @type {any} */ (el);
+    });
+    const items = overflow.querySelectorAll(".overflowItem");
+    const labels = Array.from(items, (el) => el.textContent.trim());
+    expect(labels).toEqual(expect.arrayContaining([expect.stringContaining("Upload Images (2)")]));
   },
 };
 
@@ -1741,6 +1779,139 @@ export const StatusBarTruncatesLongTestNameOnMobile = {
   },
 };
 
+/**
+ * Status-bar phone layout. Below 640px the bar's grid re-flows into three
+ * rows — name + verdict badges, then the result-count pills sharing a row
+ * with the actions, then the created timestamp. With the desktop
+ * 'auto 1fr auto' template the 1fr middle track was a few dozen pixels
+ * wide on a phone, so the pills stacked into a column that the kebab
+ * painted over.
+ */
+export const StatusBarStacksOnMobile = {
+  parameters: {
+    viewport: { defaultViewport: "mobile1" },
+  },
+  globals: {
+    viewport: { value: "mobile1", isRotated: false },
+  },
+  render: () => html`<cts-log-detail-header .testInfo=${COMPLETED_TEST}></cts-log-detail-header>`,
+  async play({ canvasElement, step }) {
+    const bar = /** @type {HTMLElement} */ (
+      await waitFor(() => {
+        const el = canvasElement.querySelector(".ctsStatusBar");
+        if (!el) throw new Error("status bar not yet rendered");
+        return el;
+      })
+    );
+    const rect = (el) => el.getBoundingClientRect();
+    const left = /** @type {HTMLElement} */ (bar.querySelector(".ctsStatusBarLeft"));
+    const middle = /** @type {HTMLElement} */ (bar.querySelector(".ctsStatusBarMiddle"));
+    const primary = /** @type {HTMLElement} */ (bar.querySelector(".ctsStatusBarPrimary"));
+    const created = /** @type {HTMLElement} */ (bar.querySelector(".ctsStatusBarCreated"));
+
+    await step("the bar re-flows into three rows", async () => {
+      const areas = getComputedStyle(bar).gridTemplateAreas;
+      expect(areas).toContain('"left left"');
+      expect(areas).toContain('"middle primary"');
+      // Row 1 (name + badges) sits above row 2 (pills + actions), which sits
+      // above row 3 (created).
+      expect(rect(middle).top).toBeGreaterThanOrEqual(rect(left).bottom - 1);
+      expect(rect(created).top).toBeGreaterThanOrEqual(rect(middle).bottom - 1);
+    });
+
+    await step("result pills line up horizontally, not in a column", async () => {
+      const pills = Array.from(middle.querySelectorAll("cts-badge"));
+      expect(pills.length).toBeGreaterThan(1);
+      const tops = new Set(pills.map((p) => Math.round(rect(p).top)));
+      expect(tops.size).toBe(1);
+    });
+
+    await step("the actions cluster never overlaps the pills", async () => {
+      const m = rect(middle);
+      const p = rect(primary);
+      expect(p.left).toBeGreaterThanOrEqual(m.right - 1);
+      // Everything stays inside the bar's own box: no horizontal spill.
+      expect(bar.scrollWidth).toBeLessThanOrEqual(bar.clientWidth + 1);
+    });
+  },
+};
+
+/**
+ * Module descriptions are rendered verbatim. One with a long unbreakable
+ * token (a base64 id, a URL) must wrap inside the hero instead of widening
+ * the page: on a phone that overflow made Chrome lay the whole page out
+ * at ~510px and shrink everything.
+ */
+export const HeroBodyWrapsLongTokenOnMobile = {
+  parameters: {
+    viewport: { defaultViewport: "mobile1" },
+  },
+  globals: {
+    viewport: { value: "mobile1", isRotated: false },
+  },
+  render: () =>
+    html`<cts-log-detail-header
+      .testInfo=${{
+        ...COMPLETED_TEST,
+        description:
+          'Evaluates the request {"subject":{"id":"CiRmZDA2MTRkMy1jMzlhLTQ3ODEtYjdiZC04Yjk2ZjVhNTEwMGQSBWxvY2Fs"}} against the PDP.',
+      }}
+    ></cts-log-detail-header>`,
+  async play({ canvasElement, step }) {
+    const body = /** @type {HTMLElement} */ (
+      await waitFor(() => {
+        const el = canvasElement.querySelector(".ctsHeroBody");
+        if (!el) throw new Error("hero body not yet rendered");
+        return el;
+      })
+    );
+
+    await step("the long token wraps inside the hero body", async () => {
+      expect(getComputedStyle(body).overflowWrap).toBe("anywhere");
+      expect(body.scrollWidth).toBeLessThanOrEqual(body.clientWidth + 1);
+      // The paragraph is no wider than the column it sits in: before the
+      // wrap rule its min-content width was the token's full length.
+      const paragraph = /** @type {HTMLElement} */ (body.querySelector("p"));
+      expect(paragraph.getBoundingClientRect().width).toBeLessThanOrEqual(
+        body.getBoundingClientRect().width + 1,
+      );
+    });
+  },
+};
+
+/**
+ * The drawer's metadata grid must not emit an orphan "Created:" label when
+ * the test carries no created timestamp (some API shapes omit it).
+ */
+export const DrawerOmitsCreatedWhenMissing = {
+  render: () =>
+    html`<cts-log-detail-header
+      .testInfo=${{ ...COMPLETED_TEST, created: undefined }}
+    ></cts-log-detail-header>`,
+  async play({ canvasElement, step }) {
+    const detailsHost = /** @type {any} */ (
+      await waitFor(() => {
+        const el = canvasElement.querySelector('[data-testid="drawer-test-details"]');
+        if (!el) throw new Error("drawer-test-details not yet rendered");
+        return el;
+      })
+    );
+
+    await step("open the Test details disclosure", async () => {
+      await userEvent.click(detailsHost.querySelector("summary"));
+      await waitFor(() => expect(detailsHost.open).toBe(true));
+    });
+
+    await step("no Created label renders without a value", async () => {
+      const labels = Array.from(detailsHost.querySelectorAll(".logMetaLabel")).map((el) =>
+        el.textContent.trim(),
+      );
+      expect(labels).not.toContain("Created:");
+      expect(labels).toContain("Test ID:");
+    });
+  },
+};
+
 export const DrawerCollapsedByDefault = {
   render: () => html`<cts-log-detail-header .testInfo=${COMPLETED_TEST}></cts-log-detail-header>`,
   async play({ canvasElement }) {
@@ -1809,6 +1980,10 @@ export const TerminalBannerPassed = {
     expect(banner.classList.contains("ctsTerminalBanner--pass")).toBe(true);
     expect(banner.textContent).toContain("Test passed");
     expect(banner.querySelector('cts-icon[name="circle-check"]')).toBeTruthy();
+    // #1883 — the explanatory line under the headline (legacy FAPI_UI.getResultHelp text).
+    expect(banner.querySelector(".ctsTerminalBannerDetail").textContent).toContain(
+      "passed all conditions",
+    );
   },
 };
 
@@ -1824,6 +1999,10 @@ export const TerminalBannerFailed = {
     expect(banner.classList.contains("ctsTerminalBanner--fail")).toBe(true);
     expect(banner.textContent).toContain("Test failed");
     expect(banner.querySelector('cts-icon[name="close-circle"]')).toBeTruthy();
+    // #1883 — the explanatory line under the headline (legacy FAPI_UI.getResultHelp text).
+    expect(banner.querySelector(".ctsTerminalBannerDetail").textContent).toContain(
+      "cannot be certified",
+    );
   },
 };
 
@@ -1840,6 +2019,10 @@ export const TerminalBannerWarning = {
     expect(banner.classList.contains("ctsTerminalBanner--warn")).toBe(true);
     expect(banner.textContent).toContain("Test passed with warnings");
     expect(banner.querySelector('cts-icon[name="warning"]')).toBeTruthy();
+    // #1883 — the explanatory line under the headline (legacy FAPI_UI.getResultHelp text).
+    expect(banner.querySelector(".ctsTerminalBannerDetail").textContent).toContain(
+      "accepted for certification",
+    );
   },
 };
 
@@ -1857,6 +2040,12 @@ export const TerminalBannerReview = {
     // isn't a failure — same urgency as a warning.
     expect(banner.classList.contains("ctsTerminalBanner--warn")).toBe(true);
     expect(banner.textContent).toContain("Test needs review");
+    // #1883 — the explanatory line under the headline (legacy FAPI_UI.getResultHelp
+    // text): what "review" means and when it happens, so the banner isn't a bare
+    // unexplained verdict.
+    expect(banner.querySelector(".ctsTerminalBannerDetail").textContent).toContain(
+      "manually checked",
+    );
   },
 };
 
@@ -1872,6 +2061,10 @@ export const TerminalBannerSkipped = {
     expect(banner.getAttribute("data-phase")).toBe("finished-skip");
     expect(banner.classList.contains("ctsTerminalBanner--skip")).toBe(true);
     expect(banner.textContent).toContain("Test skipped");
+    // #1883 — the explanatory line under the headline (legacy FAPI_UI.getResultHelp text).
+    expect(banner.querySelector(".ctsTerminalBannerDetail").textContent).toContain(
+      "configuration or optional features",
+    );
   },
 };
 
@@ -1886,6 +2079,38 @@ export const TerminalBannerInterrupted = {
     expect(banner.getAttribute("data-phase")).toBe("interrupted");
     expect(banner.classList.contains("ctsTerminalBanner--fail")).toBe(true);
     expect(banner.textContent).toContain("Test interrupted");
+    // #1883 — the explanatory line under the headline (legacy FAPI_UI.getStatusHelp
+    // "interrupted" text — INTERRUPTED is a status, not a result, unlike the other
+    // five phases which pull from getResultHelp).
+    expect(banner.querySelector(".ctsTerminalBannerDetail").textContent).toContain(
+      "run the test again",
+    );
+  },
+};
+
+export const TerminalBannerInterruptedAfterWarnings = {
+  // A test stopped before completion carries the WARNING written by an earlier
+  // condition as an interim value, not a verdict: it must read "Test interrupted",
+  // never "Test passed with warnings". Only FAILED wins over INTERRUPTED (#1859).
+  render: () =>
+    html`<cts-log-detail-header
+      .testInfo=${{ ...WARNING_RESULT_TEST, status: "INTERRUPTED" }}
+    ></cts-log-detail-header>`,
+  async play({ canvasElement }) {
+    const banner = await waitFor(() => {
+      const el = canvasElement.querySelector('[data-testid="terminal-banner"]');
+      if (!el) throw new Error("terminal-banner not yet rendered");
+      return el;
+    });
+    expect(banner.getAttribute("data-phase")).toBe("interrupted");
+    expect(banner.classList.contains("ctsTerminalBanner--fail")).toBe(true);
+    expect(banner.textContent).toContain("Test interrupted");
+    expect(banner.textContent).not.toContain("passed with warnings");
+    // The bar still shows both raw facts: the WARNING recorded so far and the
+    // INTERRUPTED status that stopped the run.
+    const bar = canvasElement.querySelector('[data-testid="status-bar"]');
+    expect(bar.querySelector('cts-badge[variant="warn"][label="WARNING"]')).toBeTruthy();
+    expect(bar.querySelector('cts-badge[variant="fail"][label="INTERRUPTED"]')).toBeTruthy();
   },
 };
 
@@ -2013,10 +2238,12 @@ export const WaitingNeverOffersStart = {
       expect(waitingHero.querySelector('[data-slot="browser"]')).toBeTruthy();
     });
 
-    await step("the bar suppresses the primary action entirely", async () => {
+    await step("the bar's only primary is Stop, never Start", async () => {
       const bar = canvasElement.querySelector('[data-testid="status-bar"]');
       expect(bar.textContent).toContain("Waiting — see below for any action required");
-      expect(bar.querySelector('[data-testid="status-bar-primary"]')).toBeNull();
+      const primary = bar.querySelector('[data-testid="status-bar-primary"]');
+      expect(primary).toBeTruthy();
+      expect(primary.getAttribute("label")).toBe("Stop");
       expect(within(bar).queryByText(/Start Test/)).toBeNull();
     });
   },
@@ -2195,7 +2422,7 @@ export const RepeatTestAvailableWhileRunning = {
   },
 };
 
-export const PublicViewStillHidesRepeatWhileWaiting = {
+export const PublicViewHidesRepeatAndStopWhileWaiting = {
   render: () =>
     html`<cts-log-detail-header
       .testInfo=${WAITING_TEST_WITH_RESULTS}
@@ -2207,8 +2434,29 @@ export const PublicViewStillHidesRepeatWhileWaiting = {
       if (!el) throw new Error("status bar not yet rendered");
       return el;
     });
-    // A read-only viewer cannot launch runs, in any phase.
+    // A read-only viewer can neither launch nor cancel runs, in any phase.
     expect(bar.querySelector('[data-testid="status-bar-repeat"]')).toBeNull();
+    expect(bar.querySelector('[data-testid="status-bar-primary"]')).toBeNull();
+    expect(within(bar).queryByText(/Stop/)).toBeNull();
+  },
+};
+
+export const PublicViewHidesStopWhileRunning = {
+  render: () =>
+    html`<cts-log-detail-header
+      .testInfo=${RUNNING_TEST_WITH_RESULTS}
+      is-public
+    ></cts-log-detail-header>`,
+  async play({ canvasElement }) {
+    const bar = await waitFor(() => {
+      const el = canvasElement.querySelector('[data-testid="status-bar"]');
+      if (!el) throw new Error("status bar not yet rendered");
+      return el;
+    });
+    expect(bar.querySelector('cts-badge[label="RUNNING"]')).toBeTruthy();
+    expect(bar.querySelector('[data-testid="status-bar-primary"]')).toBeNull();
+    expect(bar.querySelector('[data-testid="status-bar-repeat"]')).toBeNull();
+    expect(within(bar).queryByText(/Stop/)).toBeNull();
   },
 };
 

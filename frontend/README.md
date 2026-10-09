@@ -16,7 +16,7 @@ mvn spring-boot:run -Dspring-boot.run.profiles=dev
 
 LiveReload (port 35729) auto-refreshes the tab; plain F5 also works. Java edits
 trigger a fast classloader restart (~5s). See the "Dev loop" section in the
-top-level [`CLAUDE.md`](../CLAUDE.md) for the full launch path, the
+top-level [`AGENTS.md`](../AGENTS.md) for the full launch path, the
 production-parity invariant, and the `SPRING_PROFILES_ACTIVE=dev` warning.
 
 For Java↔JS API type parity, the codegen pipeline at `src/api/` snapshots
@@ -25,22 +25,23 @@ For Java↔JS API type parity, the codegen pipeline at `src/api/` snapshots
 
 ## Local commands
 
-| Script                      | What it does                                                                                                   | When to run                                           |
-| --------------------------- | -------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
-| `npm run format`            | Prettier `--write` across `frontend/` and `../src/main/resources/static/components/`.                          | Before committing style-only changes.                 |
-| `npm run format:check`      | Prettier `--check` (no writes).                                                                                | Part of `test:ci`.                                    |
-| `npm run lint`              | ESLint flat config over frontend + components.                                                                 | Before committing.                                    |
-| `npm run lint:fix`          | ESLint `--fix` for auto-fixable findings.                                                                      | After initial lint failures.                          |
-| `npm run type-check`        | `tsc --noEmit` for root + `e2e/` tsconfigs.                                                                    | After touching JS/JSDoc types.                        |
-| `npm run lint:jsdoc`        | Shell presence check that every `cts-*` class has a JSDoc block with `@property` tags.                         | Before committing component changes.                  |
-| `npm run lint:lit-analyzer` | `lit-analyzer` CLI over `cts-*.js`. Lit-aware template checks (unknown tags, bad bindings, unclosed tags).     | Before committing component changes.                  |
-| `npm run test:ci`           | `format:check && lint && type-check && lint:jsdoc && lint:lit-analyzer`. What the `frontend_lint` CI job runs. | Before pushing.                                       |
-| `npm run test`              | `test:ci && test-storybook`. Local full run; requires a browser.                                               | Before opening an MR.                                 |
-| `npm run test:e2e`          | Playwright against legacy static HTML.                                                                         | After editing `../src/main/resources/static/*.html`.  |
-| `npm run storybook`         | Launch Storybook dev server on port 6006.                                                                      | While authoring components.                           |
-| `npm run build-storybook`   | Static Storybook build.                                                                                        | Rarely; CI handles this.                              |
-| `npm run test-storybook`    | Vitest runner for Storybook play functions **and** axe-core a11y checks (see "Accessibility testing").         | After adding/editing interaction tests or components. |
-| `npm run chromatic`         | Publish Storybook to Chromatic for visual regression review (see "Visual regression testing").                 | Rarely; CI publishes on every frontend push.          |
+| Script                      | What it does                                                                                                                                               | When to run                                           |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| `npm run format`            | Prettier `--write` across `frontend/` and `../src/main/resources/static/components/`.                                                                      | Before committing style-only changes.                 |
+| `npm run format:check`      | Prettier `--check` (no writes).                                                                                                                            | Part of `test:ci`.                                    |
+| `npm run lint`              | ESLint flat config over frontend + components.                                                                                                             | Before committing.                                    |
+| `npm run lint:fix`          | ESLint `--fix` for auto-fixable findings.                                                                                                                  | After initial lint failures.                          |
+| `npm run type-check`        | `tsc --noEmit` for root + `e2e/` tsconfigs.                                                                                                                | After touching JS/JSDoc types.                        |
+| `npm run lint:jsdoc`        | Shell presence check that every `cts-*` class has a JSDoc block with `@property` tags.                                                                     | Before committing component changes.                  |
+| `npm run lint:lit-analyzer` | `lit-analyzer` CLI over `cts-*.js`. Lit-aware template checks (unknown tags, bad bindings, unclosed tags).                                                 | Before committing component changes.                  |
+| `npm run test:unit`         | Vitest `unit` project: plain-JS unit tests under `components/`, `lib/`, and `js/` (no browser).                                                            | Before committing logic changes.                      |
+| `npm run test:ci`           | `format:check && lint && test:unit && type-check && lint:jsdoc && lint:icons && lint:lit-analyzer && codegen:check`. What the `frontend_lint` CI job runs. | Before pushing.                                       |
+| `npm run test`              | `test:ci && test-storybook`. Local full run; requires a browser.                                                                                           | Before opening an MR.                                 |
+| `npm run test:e2e`          | Playwright against legacy static HTML.                                                                                                                     | After editing `../src/main/resources/static/*.html`.  |
+| `npm run storybook`         | Launch Storybook dev server on port 6006.                                                                                                                  | While authoring components.                           |
+| `npm run build-storybook`   | Static Storybook build.                                                                                                                                    | Rarely; CI handles this.                              |
+| `npm run test-storybook`    | Vitest runner for Storybook play functions **and** axe-core a11y checks (see "Accessibility testing").                                                     | After adding/editing interaction tests or components. |
+| `npm run chromatic`         | Publish Storybook to Chromatic for visual regression review (see "Visual regression testing").                                                             | Rarely; CI publishes on every frontend push.          |
 
 ## Getting started
 
@@ -305,11 +306,15 @@ picks it up must mirror the review-on-fail backlog (Playwright does not read
 ## Visual regression testing (Chromatic)
 
 Every push that touches `frontend/` or `src/main/resources/static/` triggers
-the `chromatic` CI job, which builds Storybook and publishes a snapshot of
-every story to [Chromatic](https://www.chromatic.com/) for visual diffing
+the `chromatic` CI job, which builds Storybook and publishes it to
+[Chromatic](https://www.chromatic.com/), snapshotting the page-level stories
+(see "Snapshots are opt-in, at page level" below) for visual diffing
 against the accepted baseline. Visual changes are reviewed (accepted or
 denied) in the Chromatic UI — the link appears in the job log and on the
-GitLab MR widget.
+GitLab MR widget. Chromatic's separate "UI Review" feature is switched off
+in the project settings (2026-09-06): it posted a pending "UI Review" status
+onto every MR that nobody signed off, and the snapshot review covers what we
+need. Leave it off unless the team decides to use it.
 
 The job is **non-blocking** for now: snapshot diffs exit 0
 (`--exit-zero-on-changes`) and anything else is `allow_failure: true`. It
@@ -337,15 +342,26 @@ changes. Timers are untouched, so polling stories and `waitFor()` work
 normally. If a story ever needs the real clock, talk to the team first — it
 will be visually unstable in Chromatic by construction.
 
-**Snapshot quota.** Each full build snapshots ~650 stories against the
-plan's monthly allowance. Three mitigations are in place: the CI job's
-`changes:` filter skips backend-only pushes, TurboSnap (`onlyChanged` in
-`chromatic.config.json`) snapshots only stories affected by the changed
-files (it activates automatically after Chromatic's 10-successful-CI-builds
-threshold; `--stats-json` on `build-storybook` provides the dependency graph
-it needs), and the frozen clock keeps unchanged stories byte-identical so
-they don't re-enter review. Prefer letting CI publish over local runs, and
-don't script Chromatic into loops.
+**Snapshots are opt-in, at page level.** `.storybook/preview.js` sets
+`chromatic: { disableSnapshot: true }` for the whole project, and only the
+page and flow stories (`Tokens/*`, `Pages/*`, `Flows/*`) opt back in with
+`disableSnapshot: false` on their meta — about 65 stories. Snapshotting all
+~675 stories meant a change to any shared module (tokens, `cts-icon`,
+`cts-button`, a fixture) fanned out into hundreds of diffs to click through,
+so nobody reviewed them. Component variant stories are still published to
+the hosted Storybook and still run under `npm run test-storybook`; they just
+aren't captured. When adding a new page-level story file, copy the opt-in
+block from an existing `Pages/*` meta. Add a component story file to the
+snapshot set only if it shows something no page story does.
+
+**Snapshot quota.** Beyond the opt-in set, three mitigations are in place:
+the CI job's `changes:` filter skips backend-only pushes, TurboSnap
+(`onlyChanged` in `chromatic.config.json`) snapshots only stories affected
+by the changed files (it activates automatically after Chromatic's
+10-successful-CI-builds threshold; `--stats-json` on `build-storybook`
+provides the dependency graph it needs), and the frozen clock keeps
+unchanged stories byte-identical so they don't re-enter review. Prefer
+letting CI publish over local runs, and don't script Chromatic into loops.
 
 ## `--ignore-rev` candidates
 

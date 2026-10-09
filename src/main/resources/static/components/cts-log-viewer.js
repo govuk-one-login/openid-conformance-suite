@@ -1,7 +1,10 @@
 import { LitElement, html, nothing, css } from "lit";
+import { createRef, ref } from "lit/directives/ref.js";
+import { ifDefined } from "lit/directives/if-defined.js";
 import "./cts-badge.js";
 import "./cts-alert.js";
 import "./cts-button.js";
+import "./cts-modal.js";
 import { scrollEntryIntoView } from "./cts-log-entry.js";
 import { selectFindings } from "./log-findings.js";
 
@@ -202,6 +205,15 @@ const STYLE_TEXT = css`
   cts-log-viewer .logEntries:empty {
     display: none;
   }
+  /* Shared screenshot lightbox — shows a screenshot larger than the
+     96px row thumbnail, scaled down to fit the viewport. */
+  cts-log-viewer .lightboxImage {
+    display: block;
+    max-width: 100%;
+    max-height: 70vh;
+    margin: 0 auto;
+    border-radius: var(--radius-2);
+  }
   /* Master grid for horizontal alignment across rows. The widest
      severity badge (e.g. INTERRUPTED) and the widest source/HTTP cell
      in the visible set determine the column width once at the parent;
@@ -371,7 +383,7 @@ const STYLE_TEXT = css`
   /* Clear-filters is a reset action, not a toggle. It is a borderless,
      underlined TEXT button — deliberately not a bordered pill, so it neither
      reads as another filter chip nor fakes an affordance ring with a
-     hand-rolled border (per the Badges rule in CLAUDE.md). The underline is
+     hand-rolled border (per the Badges rule in static/AGENTS.md). The underline is
      the affordance; it sits inline in the badge row as a text action. */
   cts-log-viewer .logFilterClear {
     align-self: center;
@@ -513,6 +525,8 @@ class CtsLogViewer extends LitElement {
     _error: { state: true },
     _terminal: { state: true },
     _activeFilters: { state: true },
+    _lightboxSrc: { state: true },
+    _lightboxAlt: { state: true },
   };
 
   createRenderRoot() {
@@ -530,6 +544,12 @@ class CtsLogViewer extends LitElement {
     this._entries = [];
     this._loading = true;
     this._error = "";
+    // Shared lightbox: a single cts-modal per viewer instance
+    // shows whichever screenshot was last clicked, rather than one modal
+    // per log entry.
+    this._imageLightboxRef = createRef();
+    this._lightboxSrc = "";
+    this._lightboxAlt = "";
     /**
      * Terminal (polling-stopped) reason, or `""` while polling continues.
      * One of the `TERMINAL_MESSAGES` keys. Once set, no further poll is
@@ -761,6 +781,24 @@ class CtsLogViewer extends LitElement {
    */
   get findings() {
     return selectFindings(this._entries);
+  }
+
+  /**
+   * Total per-result-type counts across the whole stream, unscoped to any
+   * block. Powers the sticky status bar's pill cluster (#1915) the same way
+   * `findings` powers the failure hero: `/api/info` never serializes a
+   * per-condition breakdown, so this is the only place the data exists in
+   * production. `startBlock` marker rows have no `result` of their own and
+   * fall out of every bucket without special-casing.
+   * @returns {{success: number, failure: number, warning: number, review: number, info: number}} Counts keyed by lowercase result type.
+   */
+  get resultCounts() {
+    const counts = { success: 0, failure: 0, warning: 0, review: 0, info: 0 };
+    for (const entry of this._entries) {
+      const key = (entry.result || "").toLowerCase();
+      if (key in counts) counts[key] += 1;
+    }
+    return counts;
   }
 
   /**
@@ -1320,7 +1358,7 @@ class CtsLogViewer extends LitElement {
    */
   _renderCountBadges(counts, filterable) {
     return Object.entries(counts).map(([result, count]) => {
-      const variant = COUNT_BADGE_VARIANTS[result] || "skip";
+      const variant = COUNT_BADGE_VARIANTS[result] || "neutral";
       if (!filterable) {
         return html`<cts-badge variant="${variant}" label="${result} (${count})"></cts-badge>`;
       }
@@ -1364,6 +1402,11 @@ class CtsLogViewer extends LitElement {
    * any block starts (or have no `blockId`) render as flat siblings —
    * preserves the legacy behaviour for pre-block prefix entries.
    *
+   * A block interrupted by entries outside it (HTTP and browser rows logged
+   * while a block is open) resumes as a headerless `.logBlock.is-continuation`
+   * container, so the label and the whole-block counts appear once per block.
+   * The first piece that survives the filter carries the header.
+   *
    * Each `<cts-log-entry>` host is stamped with `data-entry-id` so the
    * document-level `cts-scroll-to-entry` listener (in
    * `js/log-detail.js`) can locate the target by the same `_id` the
@@ -1382,6 +1425,11 @@ class CtsLogViewer extends LitElement {
     let blockChildren = [];
     /** @type {{ msg?: string, blockId: string } | null} */
     let blockStart = null;
+    /** @type {Set<string>} */
+    const headedBlockIds = new Set();
+    // A filter can elide a block's first piece, leaving a later piece to
+    // carry the header without its startBlock row.
+    const blockLabels = new Map(this._blockSummaries.map((b) => [b.blockId, b.label]));
 
     const flushBlock = () => {
       if (currentBlockId === null) {
@@ -1393,17 +1441,27 @@ class CtsLogViewer extends LitElement {
         // child survived — an all-filtered-out block leaves no empty header.
         // When NOT filtering, an empty block (a streamed startBlock awaiting
         // its first child) still renders its header — see the EmptyBlock story.
-        const counts = this._blockCounts.get(currentBlockId);
-        const headerText = (blockStart && blockStart.msg) || currentBlockId;
-        out.push(html`
-          <div class="logBlock" data-block-id=${currentBlockId}>
-            <div class="startBlock">
-              <span class="startBlockMsg">${headerText}</span>
-              <span class="startBlockCounts">${this._renderBlockBadges(counts)}</span>
+        if (headedBlockIds.has(currentBlockId)) {
+          out.push(html`
+            <div class="logBlock is-continuation" data-block-id=${currentBlockId}>
+              ${blockChildren}
             </div>
-            ${blockChildren}
-          </div>
-        `);
+          `);
+        } else {
+          headedBlockIds.add(currentBlockId);
+          const counts = this._blockCounts.get(currentBlockId);
+          const headerText =
+            (blockStart && blockStart.msg) || blockLabels.get(currentBlockId) || currentBlockId;
+          out.push(html`
+            <div class="logBlock" data-block-id=${currentBlockId}>
+              <div class="startBlock">
+                <span class="startBlockMsg">${headerText}</span>
+                <span class="startBlockCounts">${this._renderBlockBadges(counts)}</span>
+              </div>
+              ${blockChildren}
+            </div>
+          `);
+        }
       }
       blockChildren = [];
       blockStart = null;
@@ -1440,6 +1498,7 @@ class CtsLogViewer extends LitElement {
           .referenceId=${referenceId}
           .testId=${this.testId}
           .isPublic=${this.isPublic}
+          .imageViewable=${true}
           data-entry-id=${entry._id}
           id=${referenceId || nothing}
         ></cts-log-entry>`,
@@ -1495,6 +1554,42 @@ class CtsLogViewer extends LitElement {
       }),
     );
     if (this.isConnected && this.testId) this._fetchEntries();
+  }
+
+  /**
+   * Handles a bubbled `cts-image-view` from a descendant `cts-log-entry`
+   * and opens the shared lightbox showing that screenshot.
+   * @param {CustomEvent<{src: string, alt: string}>} event - Event carrying
+   *   the screenshot data-URI and alt text
+   * @returns {void}
+   */
+  _onImageView(event) {
+    const { src, alt } = event.detail || {};
+    if (!src) return;
+    this._lightboxSrc = src;
+    this._lightboxAlt = alt || "Screenshot";
+    /** @type {any} */ (this._imageLightboxRef.value)?.show();
+  }
+
+  /**
+   * Renders the single shared screenshot lightbox for this viewer.
+   * @returns {unknown} A Lit template.
+   */
+  _renderImageLightbox() {
+    return html`
+      <cts-modal
+        ${ref(this._imageLightboxRef)}
+        heading="Screenshot"
+        size="xl"
+        data-testid="image-lightbox"
+      >
+        <img
+          class="lightboxImage"
+          src=${ifDefined(this._lightboxSrc || undefined)}
+          alt=${this._lightboxAlt || "Screenshot"}
+        />
+      </cts-modal>
+    `;
   }
 
   /**
@@ -1595,8 +1690,9 @@ class CtsLogViewer extends LitElement {
     }
     return html`
       ${this._renderConnectionBanner()} ${this._renderResultSummary()}
-      <div class="logEntries">${this._renderEntries()}</div>
+      <div class="logEntries" @cts-image-view=${this._onImageView}>${this._renderEntries()}</div>
       ${this._shouldShowEmptyState() ? html`<div class="logEmpty">No log entries</div>` : nothing}
+      ${this._renderImageLightbox()}
     `;
   }
 }

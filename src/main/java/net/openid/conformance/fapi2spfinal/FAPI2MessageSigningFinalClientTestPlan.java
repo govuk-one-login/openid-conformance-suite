@@ -45,6 +45,9 @@ public class FAPI2MessageSigningFinalClientTestPlan implements TestPlan {
 		// Happy path for DPoP sender constrained without DPoP nonce
 		FAPI2SPFinalClientTestHappyPathNoDpopNonce.class,
 
+		// Happy path where the server does not publish mtls_endpoint_aliases
+		FAPI2SPFinalClientTestHappyPathNoMtlsEndpointAliases.class,
+
 		// JARM tests
 		FAPI2SPFinalClientTestEnsureJarmWithoutIssFails.class,
 		FAPI2SPFinalClientTestEnsureJarmWithInvalidIssFails.class,
@@ -55,10 +58,13 @@ public class FAPI2MessageSigningFinalClientTestPlan implements TestPlan {
 		FAPI2SPFinalClientTestEnsureJarmWithInvalidSigFails.class,
 		FAPI2SPFinalClientTestEnsureJarmSignatureAlgIsNotNone.class,
 
-		// OB systems specific tests
-		FAPI2SPFinalClientTestInvalidOpenBankingIntentId.class,
 		//Brazil specific
-		FAPI2SPFinalClientRefreshTokenTest.class
+		FAPI2SPFinalClientRefreshTokenTest.class,
+
+		// Grant Management tests
+		FAPI2SPFinalClientTestGrantManagementHappyPath.class,
+		FAPI2SPFinalClientTestGrantManagementQueryAndRevoke.class,
+		FAPI2SPFinalClientTestGrantManagementInvalidGrantIdFails.class
 	);
 
 	@Override
@@ -100,6 +106,7 @@ public class FAPI2MessageSigningFinalClientTestPlan implements TestPlan {
 		String clientType = v.get("fapi_client_type");
 		boolean openid = clientType.equals("oidc");
 		boolean rar = "rar".equals(authRequestType);
+		boolean grantManagement = "enabled".equals(v.get("grant_management"));
 
 		String certProfile = "FAPI2SP RP ";
 
@@ -110,23 +117,33 @@ public class FAPI2MessageSigningFinalClientTestPlan implements TestPlan {
 		switch (profile) {
 			case "plain_fapi":
 				break;
-			case "openbanking_uk":
-				if (jarm) {
-					throw new RuntimeException("Invalid configuration for %s: JARM is not used in UK".formatted(
-						MethodHandles.lookup().lookupClass().getSimpleName()));
-				}
-				return List.of( "FAPI2MS RP UK-OB");
 			case "consumerdataright_au":
-				certProfile = "AU-CDR";
 				if (!privateKey) {
 					throw new RuntimeException("Invalid configuration for %s: Only private_key_jwt is used for AU-CDR".formatted(
 						MethodHandles.lookup().lookupClass().getSimpleName()));
 				}
-				if (jarm) {
-					throw new RuntimeException("Invalid configuration for %s: JARM is not used in AU-CDR".formatted(
+				if (!signedRequest) {
+					throw new RuntimeException("Invalid configuration for %s: Only signed requests are used for AU-CDR".formatted(
 						MethodHandles.lookup().lookupClass().getSimpleName()));
 				}
-				break;
+				if (!mtlsBounded) {
+					throw new RuntimeException("Invalid configuration for %s: Only MTLS sender constraining is used for AU-CDR".formatted(
+						MethodHandles.lookup().lookupClass().getSimpleName()));
+				}
+				if (!jarm) {
+					throw new RuntimeException("Invalid configuration for %s: JARM responses are required for AU-CDR".formatted(
+						MethodHandles.lookup().lookupClass().getSimpleName()));
+				}
+				if (rar) {
+					throw new RuntimeException("Invalid configuration for %s: RAR is not used for AU-CDR".formatted(
+						MethodHandles.lookup().lookupClass().getSimpleName()));
+				}
+				if (!openid) {
+					throw new RuntimeException("Invalid configuration for %s: OpenID must be selected for AU-CDR".formatted(
+						MethodHandles.lookup().lookupClass().getSimpleName()));
+				}
+				// as there's only one possible correct configuration, stop here and return just the name
+				return List.of("FAPI2MS RP AU-CDR");
 			case "openbanking_brazil":
 				return List.of( "FAPI2MS RP BR-OF");
 			case "connectid_au":
@@ -144,6 +161,10 @@ public class FAPI2MessageSigningFinalClientTestPlan implements TestPlan {
 				}
 				if (jarm) {
 					throw new RuntimeException("Invalid configuration for %s: JARM responses are not used for ConnectID".formatted(
+						MethodHandles.lookup().lookupClass().getSimpleName()));
+				}
+				if (!openid) {
+					throw new RuntimeException("Invalid configuration for %s: OpenID must be selected for ConnectID".formatted(
 						MethodHandles.lookup().lookupClass().getSimpleName()));
 				}
 				// as there's only one possible correct configuration, stop here and return just the name
@@ -169,6 +190,10 @@ public class FAPI2MessageSigningFinalClientTestPlan implements TestPlan {
 					throw new RuntimeException("Invalid configuration for %s: JARM responses are not used for CBUAE".formatted(
 							MethodHandles.lookup().lookupClass().getSimpleName()));
 				}
+				if (!openid) {
+					throw new RuntimeException("Invalid configuration for %s: OpenID must be selected for CBUAE".formatted(
+							MethodHandles.lookup().lookupClass().getSimpleName()));
+				}
 
 					return List.of( "FAPI2MS RP CBUAE");
 			case "ksa":
@@ -192,23 +217,41 @@ public class FAPI2MessageSigningFinalClientTestPlan implements TestPlan {
 					throw new RuntimeException("Invalid configuration for %s: OpenID must be selected for KSA".formatted(
 						MethodHandles.lookup().lookupClass().getSimpleName()));
 				}
-				return List.of("FAPI2MS RP KSA");
+				return List.of("FAPI2MS RP KSA w/" + getClientAuth(clientAuth));
+			case "openbanking_chile":
+				if (privateKey) {
+					throw new RuntimeException("Invalid configuration for %s: Only MTLS client authentication is used for Chile".formatted(
+							MethodHandles.lookup().lookupClass().getSimpleName()));
+				}
+				if (!mtlsBounded) {
+					throw new RuntimeException("Invalid configuration for %s: Only MTLS sender constraining is supported for Chile".formatted(
+							MethodHandles.lookup().lookupClass().getSimpleName()));
+				}
+				if (!signedRequest) {
+					throw new RuntimeException("Invalid configuration for %s: Only signed requests are supported for Chile".formatted(
+							MethodHandles.lookup().lookupClass().getSimpleName()));
+				}
+				if (!rar) {
+					throw new RuntimeException("Invalid configuration for %s: RAR is required for Chile".formatted(
+							MethodHandles.lookup().lookupClass().getSimpleName()));
+				}
+				if (jarm) {
+					throw new RuntimeException("Invalid configuration for %s: JARM responses are not used for Chile".formatted(
+							MethodHandles.lookup().lookupClass().getSimpleName()));
+				}
+				if (!grantManagement) {
+					throw new RuntimeException("Invalid configuration for %s: Grant Management is required for Chile".formatted(
+							MethodHandles.lookup().lookupClass().getSimpleName()));
+				}
+				return List.of("FAPI2MS RP CL-OF");
 			default:
 				throw new RuntimeException("Unknown profile %s for %s".formatted(
 					profile, MethodHandles.lookup().lookupClass().getSimpleName()));
 		}
 
-		switch (clientAuth) {
-			case "private_key_jwt":
-				certProfile += " private key";
-				break;
-			case "mtls":
-				certProfile += " MTLS";
-				break;
-			default:
-				throw new RuntimeException("Unknown client auth type %s for %s".formatted(
-					clientAuth, MethodHandles.lookup().lookupClass().getSimpleName()));
-		}
+		// add client authentication
+		certProfile += getClientAuth(clientAuth);
+
 		switch (senderConstrain) {
 			case "mtls":
 				certProfile += " + MTLS";
@@ -229,6 +272,10 @@ public class FAPI2MessageSigningFinalClientTestPlan implements TestPlan {
 				profiles.add( "FAPI2MS RP JAR" );
 				break;
 		}
+
+		if (grantManagement) {
+			profiles.add( "FAPI2MS RP GM" );
+		}
 		switch (responseMode) {
 			case "plain_response":
 				// nothing
@@ -239,5 +286,14 @@ public class FAPI2MessageSigningFinalClientTestPlan implements TestPlan {
 		}
 
 		return profiles;
+	}
+
+	String getClientAuth(String clientAuth) {
+		return switch (clientAuth) {
+			case "private_key_jwt" -> " private key";
+			case "mtls" -> " MTLS";
+			default -> throw new RuntimeException("Unknown client auth type %s for %s".formatted(
+				clientAuth, MethodHandles.lookup().lookupClass().getSimpleName()));
+		};
 	}
 }

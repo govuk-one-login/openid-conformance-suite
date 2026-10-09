@@ -9,6 +9,7 @@ import net.openid.conformance.condition.PostEnvironment;
 import net.openid.conformance.condition.PreEnvironment;
 import net.openid.conformance.testmodule.Environment;
 import net.openid.conformance.testmodule.OIDFJSON;
+import net.openid.conformance.util.MdocUtil;
 import org.multipaz.cbor.Cbor;
 import org.multipaz.cbor.DataItem;
 import org.multipaz.cbor.DiagnosticOption;
@@ -34,6 +35,7 @@ public class ParseCredentialAsMdoc extends AbstractCondition {
 
 		String diagnostics = Cbor.INSTANCE.toDiagnostics(bytes,
 			Set.of(DiagnosticOption.PRETTY_PRINT, DiagnosticOption.EMBEDDED_CBOR));
+		String msoDiagnostics = MdocUtil.deviceResponseMsoDiagnostics(Cbor.INSTANCE.decode(bytes));
 
 		// Extract IssuerSigned from DeviceResponse for downstream conditions (e.g. revocation check)
 		try {
@@ -59,7 +61,14 @@ public class ParseCredentialAsMdoc extends AbstractCondition {
 
 		DeviceResponseParser parser = new DeviceResponseParser(bytes, sessionTranscript);
 
-		// this is only required for MACed mdocs
+		// A DeviceMac is verified using the response encryption key as the mdoc reader key. That
+		// is the use the 'jwks' client metadata definition in OID4VP 1.0 Final section 5.1 alludes
+		// to with keys the Wallet requires "to generate a Verifiable Presentation".
+		// FIXME: DeviceMac verification is incomplete:
+		// - OID4VP sets EReaderKeyBytes to null and never states that the encryption key is the
+		//   reader key, nor which key to use when 'jwks' holds several
+		// - an unencrypted response mode has no such key, so a DeviceMac always fails to verify
+		// - convertToEcPrivateKey only handles P-256 keys
 		JsonObject jwkJson = env.getObject("decryption_jwk");
 		JWK jwk = null;
 		if (jwkJson != null) {
@@ -115,11 +124,64 @@ public class ParseCredentialAsMdoc extends AbstractCondition {
 
 		logSuccess("Parsed mdoc & validated issuer-signed and device-signed data",
 			args("cbor_diagnostic", diagnostics,
+				"mso_cbor_diagnostic", msoDiagnostics,
 				"docType", doc.getDocType(),
 				"disclosed_elements", disclosedElements,
 				"device_signed_elements", deviceSignedElements));
 
+		logDisclosedImages(doc);
+
 		return env;
+	}
+
+	/** The ISO/IEC 18013-5 and 23220 data elements whose value is an image. */
+	private static final Set<String> IMAGE_ELEMENT_NAMES =
+		Set.of("portrait", "enrolment_portrait_image", "signature_usual_mark");
+
+	/**
+	 * Logs each disclosed image-valued element as an inline image ('img' entries render as an
+	 * image in the log viewer), so a reviewer can see the portrait rather than a byte string.
+	 */
+	private void logDisclosedImages(DeviceResponseParser.Document doc) {
+		for (String namespace : doc.getIssuerNamespaces()) {
+			for (String name : doc.getIssuerEntryNames(namespace)) {
+				if (!IMAGE_ELEMENT_NAMES.contains(name)) {
+					continue;
+				}
+				byte[] image;
+				try {
+					image = doc.getIssuerEntryByteString(namespace, name);
+				} catch (Exception e) {
+					// value checks flag a non-bstr element; this entry is only for display
+					log("The disclosed '" + name + "' element is not a byte string, so it cannot be shown as an image",
+						args("namespace", namespace, "element", name));
+					continue;
+				}
+				log("The disclosed '" + name + "' element as an image",
+					args("namespace", namespace,
+						"element", name,
+						"img", "data:" + sniffImageMediaType(image) + ";base64,"
+							+ Base64.getEncoder().encodeToString(image)));
+			}
+		}
+	}
+
+	/**
+	 * ISO/IEC 18013-5 7.2.2 allows JPEG and JPEG 2000 portraits; sniff which this is so the
+	 * browser gets the right media type (JPEG 2000 only renders in some browsers).
+	 */
+	private static String sniffImageMediaType(byte[] image) {
+		if (image.length >= 3 && (image[0] & 0xff) == 0xff && (image[1] & 0xff) == 0xd8 && (image[2] & 0xff) == 0xff) {
+			return "image/jpeg";
+		}
+		if (image.length >= 6 && (image[0] & 0xff) == 0x00 && image[1] == 0x00 && image[2] == 0x00
+			&& (image[3] & 0xff) == 0x0c && (image[4] & 0xff) == 0x6a && (image[5] & 0xff) == 0x50) {
+			return "image/jp2";
+		}
+		if (image.length >= 4 && (image[0] & 0xff) == 0x89 && image[1] == 0x50 && image[2] == 0x4e && image[3] == 0x47) {
+			return "image/png";
+		}
+		return "image/jpeg";
 	}
 
 }

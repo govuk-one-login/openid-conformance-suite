@@ -3,6 +3,11 @@ package net.openid.conformance.vci10issuer;
 import net.openid.conformance.fapi2spfinal.FAPI2SPFinalAustraliaConnectIdEnsureInvalidPurposeFails;
 import net.openid.conformance.fapi2spfinal.FAPI2SPFinalAustraliaConnectIdTestClaimsParameterIdTokenIdentityClaims;
 import net.openid.conformance.fapi2spfinal.FAPI2SPFinalBrazilEnsureBadPaymentSignatureFails;
+import net.openid.conformance.fapi2spfinal.FAPI2SPFinalCdrArrangementAmendmentRevokesOldTokens;
+import net.openid.conformance.fapi2spfinal.FAPI2SPFinalCdrEnsureNegativeSharingDurationFails;
+import net.openid.conformance.fapi2spfinal.FAPI2SPFinalCdrEnsureUnrecognisedArrangementIdFails;
+import net.openid.conformance.fapi2spfinal.FAPI2SPFinalCdrEnsureSharingDurationZeroGivesNoRefreshToken;
+import net.openid.conformance.fapi2spfinal.FAPI2SPFinalCdrRefreshTokenIntrospectionExpiry;
 import net.openid.conformance.fapi2spfinal.FAPI2SPFinalDiscoveryEndpointVerification;
 import net.openid.conformance.fapi2spfinal.FAPI2SPFinalEnsureAuthorizationRequestWith64CharNonceSuccess;
 import net.openid.conformance.fapi2spfinal.FAPI2SPFinalEnsureAuthorizationRequestWithLongNonce;
@@ -12,17 +17,18 @@ import net.openid.conformance.fapi2spfinal.FAPI2SPFinalEnsureClientAssertionWith
 import net.openid.conformance.fapi2spfinal.FAPI2SPFinalEnsureClientAssertionWithNoSubFails;
 import net.openid.conformance.fapi2spfinal.FAPI2SPFinalEnsureClientAssertionWithWrongAudFails;
 import net.openid.conformance.fapi2spfinal.FAPI2SPFinalEnsureDifferentNonceInsideAndOutsideRequestObject;
+import net.openid.conformance.fapi2spfinal.FAPI2SPFinalEnsureInvalidClientAssertionsFail;
 import net.openid.conformance.fapi2spfinal.FAPI2SPFinalEnsureOtherScopeOrderSucceeds;
-import net.openid.conformance.fapi2spfinal.FAPI2SPFinalEnsureServerHandlesNonMatchingIntentId;
 import net.openid.conformance.fapi2spfinal.FAPI2SPFinalEnsureSignedClientAssertionWithRS256Fails;
-import net.openid.conformance.fapi2spfinal.FAPI2SPFinalPAREndpointAsArrayAudienceFails;
-import net.openid.conformance.fapi2spfinal.FAPI2SPFinalPAREndpointAsAudienceFails;
-import net.openid.conformance.fapi2spfinal.FAPI2SPFinalPAREnsureJWTClientAssertionWithIatNbf8SecondsInTheFutureIsAccepted;
-import net.openid.conformance.fapi2spfinal.FAPI2SPFinalPAREnsureJWTClientAssertionWithIatNbfOver60SecondsInTheFutureFails;
-import net.openid.conformance.fapi2spfinal.FAPI2SPFinalPARTokenEndpointAsAudienceFails;
 import net.openid.conformance.fapi2spfinal.FAPI2SPFinalEnsureRegisteredRedirectUri;
+import net.openid.conformance.fapi2spfinal.FAPI2SPFinalGrantManagementEnsureInvalidGrantIdFails;
+import net.openid.conformance.fapi2spfinal.FAPI2SPFinalGrantManagementEnsureQueryNonExistentGrantFails;
+import net.openid.conformance.fapi2spfinal.FAPI2SPFinalGrantManagementEnsureWrongClientCannotQueryGrant;
+import net.openid.conformance.fapi2spfinal.FAPI2SPFinalGrantManagementEnsureWrongClientCannotRevokeGrant;
+import net.openid.conformance.fapi2spfinal.FAPI2SPFinalGrantManagementQueryAndRevoke;
+import net.openid.conformance.fapi2spfinal.FAPI2SPFinalGrantManagementMerge;
+import net.openid.conformance.fapi2spfinal.FAPI2SPFinalGrantManagementReplace;
 import net.openid.conformance.fapi2spfinal.FAPI2SPFinalTestClaimsParameterIdentityClaims;
-import net.openid.conformance.fapi2spfinal.FAPI2SPFinalTestEssentialAcrScaClaim;
 import net.openid.conformance.fapi2spfinal.FAPI2SPFinalTestPlan;
 import net.openid.conformance.plan.PublishTestPlan;
 import net.openid.conformance.plan.TestPlan;
@@ -179,19 +185,28 @@ public class VCIIssuerTestPlanHaip implements TestPlan {
 		fapiTestModules.remove(FAPI2SPFinalEnsureClientAssertionWithExpIs5MinutesInPastFails.class);
 		fapiTestModules.remove(FAPI2SPFinalEnsureClientAssertionWithWrongAudFails.class);
 		fapiTestModules.remove(FAPI2SPFinalEnsureClientAssertionWithNoSubFails.class);
-		fapiTestModules.remove(FAPI2SPFinalPAREnsureJWTClientAssertionWithIatNbf8SecondsInTheFutureIsAccepted.class);
-		fapiTestModules.remove(FAPI2SPFinalPAREnsureJWTClientAssertionWithIatNbfOver60SecondsInTheFutureFails.class);
-		fapiTestModules.remove(FAPI2SPFinalPAREndpointAsArrayAudienceFails.class);
-		fapiTestModules.remove(FAPI2SPFinalPAREndpointAsAudienceFails.class);
-		fapiTestModules.remove(FAPI2SPFinalPARTokenEndpointAsAudienceFails.class);
+		fapiTestModules.remove(FAPI2SPFinalEnsureInvalidClientAssertionsFail.class);
 
-		// Profile-specific tests (plain_fapi / connectid_au / openbanking_uk / openbanking_brazil)
+		// Profile-specific tests (plain_fapi / connectid_au / openbanking_brazil / consumerdataright_au)
 		fapiTestModules.remove(FAPI2SPFinalEnsureRegisteredRedirectUri.class);
 		fapiTestModules.remove(FAPI2SPFinalAustraliaConnectIdEnsureInvalidPurposeFails.class);
 		fapiTestModules.remove(FAPI2SPFinalAustraliaConnectIdTestClaimsParameterIdTokenIdentityClaims.class);
-		fapiTestModules.remove(FAPI2SPFinalEnsureServerHandlesNonMatchingIntentId.class);
-		fapiTestModules.remove(FAPI2SPFinalTestEssentialAcrScaClaim.class);
 		fapiTestModules.remove(FAPI2SPFinalBrazilEnsureBadPaymentSignatureFails.class);
+		fapiTestModules.remove(FAPI2SPFinalCdrEnsureSharingDurationZeroGivesNoRefreshToken.class);
+		fapiTestModules.remove(FAPI2SPFinalCdrEnsureNegativeSharingDurationFails.class);
+		fapiTestModules.remove(FAPI2SPFinalCdrRefreshTokenIntrospectionExpiry.class);
+		fapiTestModules.remove(FAPI2SPFinalCdrArrangementAmendmentRevokesOldTokens.class);
+		fapiTestModules.remove(FAPI2SPFinalCdrEnsureUnrecognisedArrangementIdFails.class);
+
+		// Grant management is only offered for generic FAPI and Chile, so these are marked with
+		// VariantNotApplicable for the VCI profiles
+		fapiTestModules.remove(FAPI2SPFinalGrantManagementQueryAndRevoke.class);
+		fapiTestModules.remove(FAPI2SPFinalGrantManagementMerge.class);
+		fapiTestModules.remove(FAPI2SPFinalGrantManagementReplace.class);
+		fapiTestModules.remove(FAPI2SPFinalGrantManagementEnsureInvalidGrantIdFails.class);
+		fapiTestModules.remove(FAPI2SPFinalGrantManagementEnsureQueryNonExistentGrantFails.class);
+		fapiTestModules.remove(FAPI2SPFinalGrantManagementEnsureWrongClientCannotQueryGrant.class);
+		fapiTestModules.remove(FAPI2SPFinalGrantManagementEnsureWrongClientCannotRevokeGrant.class);
 
 		return fapiTestModules;
 	}

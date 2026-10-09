@@ -5,6 +5,7 @@ import org.bson.Document;
 
 import java.text.DateFormat;
 import java.text.SimpleDateFormat;
+import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -14,6 +15,7 @@ import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.TimeZone;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -30,12 +32,19 @@ public class LogEntryHelper {
 		"testOwner", "testId", "http", "blockId", "startBlock");
 
 	public static final Map<String, String> specLinks;
+	private static final Map<String, String> specSectionLinks;
+
+	// A requirement suffix of the form <section>-<numeric item>, e.g. "5.3.2.2-5". The item part
+	// names a list item or paragraph for the reader; the published specs do not use it as that
+	// item's fragment, so links target the section. Keep in step with static/lib/spec-links.js.
+	private static final Pattern SECTION_WITH_ITEM = Pattern.compile("^([^-]+)-[0-9][0-9.-]*$");
 	static{
 		specLinks = new HashMap<>();
 		specLinks.put("BrazilOB-", "https://openfinancebrasil.atlassian.net/wiki/spaces/OF/pages/245760001/EN+Open+Finance+Brasil+Financial-grade+API+Security+Profile+1.0+Implementers+Draft+3#section-");
-		specLinks.put("BrazilOBDCR-","https://openfinancebrasil.atlassian.net/wiki/spaces/OF/pages/246120449/EN+Open+Finance+Brasil+Financial-grade+API+Dynamic+Client+Registration+2.0+RC1+Implementers+Draft+3#section-");
+		specLinks.put("BrazilOB22-", "https://openfinancebrasil.atlassian.net/wiki/spaces/OF/pages/1675395195/EN+Open+Finance+Brasil+Financial-grade+API+Security+Profile+-+v2.2.0#");
+		specLinks.put("BrazilOBDCR-", "https://openfinancebrasil.atlassian.net/wiki/spaces/OF/pages/1334116474/EN+Open+Finance+Brasil+Dynamic+Client+Registration+-+v2.1.0#");
 		specLinks.put("BrazilOPIN-", "https://br-openinsurance.github.io/areadesenvolvedor/files/Controles_técnicos_de_Segurança_da_Informação_3.0.pdf#");
-		specLinks.put("BrazilCIBA-", "https://openfinancebrasil.atlassian.net/wiki/spaces/DraftOF/pages/138674330/EN+Open+Banking+Brasil+Financial-grade+CIBA+API+Security+Profile+1.0+Implementers+Draft+3");
+		specLinks.put("BrazilCIBA-", "https://openfinancebrasil.atlassian.net/wiki/spaces/OF/pages/2092204111/EN+Open+Finance+Brasil+Client+Initiated+Backchannel+Authentication+-+v2.1.0-beta2#");
 		specLinks.put("FAPI-R-", "https://openid.net/specs/openid-financial-api-part-1-ID2.html#rfc.section.");
 		specLinks.put("FAPI-RW-", "https://openid.net/specs/openid-financial-api-part-2-ID2.html#rfc.section.");
 		specLinks.put("FAPI1-BASE-", "https://openid.net/specs/openid-financial-api-part-1-1_0-final.html#rfc.section.");
@@ -46,6 +55,7 @@ public class LogEntryHelper {
 		specLinks.put("FAPI2-IMP-", "https://openid.bitbucket.io/fapi/fapi-2_0-implementation_advice.html#section-");
 		specLinks.put("CIBA-", "https://openid.net/specs/openid-client-initiated-backchannel-authentication-core-1_0.html#rfc.section.");
 		specLinks.put("FAPI-CIBA-", "https://openid.net/specs/openid-financial-api-ciba.html#rfc.section.");
+		specLinks.put("GM-", "https://openid.net/specs/oauth-v2-grant-management.html#section-");
 		specLinks.put("JARM-", "https://openid.net/specs/oauth-v2-jarm.html#section-");
 		specLinks.put("OB-", "https://bitbucket.org/openid/obuk/src/b36035c22e96ce160524066c7fde9a45cbaeb949/uk-openbanking-security-profile.md?at=master&fileviewer=file-view-default#");
 		specLinks.put("OBRW-", "https://openbanking.atlassian.net/wiki/spaces/DZ/pages/1077805207/Read+Write+Data+API+Specification+-+v3.1.2#");
@@ -62,11 +72,13 @@ public class LogEntryHelper {
 		specLinks.put("RFC7517-", "https://tools.ietf.org/html/rfc7517#section-");
 		specLinks.put("RFC7518-", "https://tools.ietf.org/html/rfc7518#section-");
 		specLinks.put("RFC7519-", "https://tools.ietf.org/html/rfc7519#section-");
+		specLinks.put("RFC7521-", "https://tools.ietf.org/html/rfc7521#section-");
 		specLinks.put("RFC7523-", "https://tools.ietf.org/html/rfc7523#section-");
 		specLinks.put("RFC7591-", "https://tools.ietf.org/html/rfc7591#section-");
 		specLinks.put("RFC7592-", "https://tools.ietf.org/html/rfc7592#section-");
 		specLinks.put("RFC7592A-", "https://tools.ietf.org/html/rfc7592#appendix-");
 		specLinks.put("RFC7636-", "https://tools.ietf.org/html/rfc7636#section-");
+		specLinks.put("RFC7662-", "https://tools.ietf.org/html/rfc7662#section-");
 		specLinks.put("RFC8414-", "https://tools.ietf.org/html/rfc8414#section-");
 		specLinks.put("RFC8417-", "https://tools.ietf.org/html/rfc8417#section-");
 		specLinks.put("RFC8705-", "https://tools.ietf.org/html/rfc8705#section-");
@@ -76,6 +88,7 @@ public class LogEntryHelper {
 		specLinks.put("RFC8936-", "https://tools.ietf.org/html/rfc8936#section-");
 		specLinks.put("RFC9325-", "https://tools.ietf.org/html/rfc9325.html#section-");
 		specLinks.put("RFC9325A-", "https://tools.ietf.org/html/rfc9325.html#appendix-");
+		specLinks.put("RFC9493-", "https://tools.ietf.org/html/rfc9493#section-");
 		specLinks.put("RFC9396-", "https://tools.ietf.org/html/rfc9396#section-");
 		specLinks.put("RFC9728-", "https://tools.ietf.org/html/rfc9728#section-");
 		specLinks.put("OBSP-", "https://openbanking.atlassian.net/wiki/spaces/DZ/pages/83919096/Open+Banking+Security+Profile+-+Implementer+s+Draft+v1.1.2#");
@@ -98,6 +111,9 @@ public class LogEntryHelper {
 		specLinks.put("BCP195-", "https://tools.ietf.org/html/bcp195#section-");
 		specLinks.put("ISO18013-5-", "https://www.iso.org/standard/69084.html#");
 		specLinks.put("ISO18013-7-", "https://www.iso.org/standard/82772.html#");
+		specLinks.put("ISO23220-2-", "https://www.iso.org/standard/86782.html#");
+		specLinks.put("ISO23220-4-", "https://www.iso.org/standard/86785.html#");
+		specLinks.put("PIDRULEBOOK-", "https://github.com/eu-digital-identity-wallet/eudi-doc-attestation-rulebooks-catalog/blob/main/rulebooks/pid/pid-rulebook.md#");
 		specLinks.put("CDR-", "https://consumerdatastandardsaustralia.github.io/standards/#");
 		specLinks.put("PAR-", "https://www.rfc-editor.org/rfc/rfc9126.html#section-");
 		specLinks.put("JAR-", "https://www.rfc-editor.org/rfc/rfc9101.html#section-");
@@ -108,18 +124,78 @@ public class LogEntryHelper {
 		specLinks.put("IAVC-", "https://openid.net/specs/openid-ida-verified-claims-1_0.html#section-");
 		specLinks.put("DPOP-", "https://www.rfc-editor.org/rfc/rfc9449#section-");
 		specLinks.put("KSA", "https://ksaob.atlassian.net/wiki/spaces/KS20221101finalerrata1/pages/61014862/API+Security");
+		// The FAPI2 KSA profile is not published at a stable public URL, so the PDF is kept under
+		// version control. Exact key: the PDF has no per-requirement anchors, so a "KSA-OF-" prefix
+		// entry would append a meaningless suffix.
+		specLinks.put("KSA-OF-1", "https://gitlab.com/openid/conformance-suite/-/blob/master/library/profiles/ksa-2024.09.01-final-errata1/BRAS21-API%20Security-150626-150843.pdf");
 		specLinks.put("OIDSSF-", "https://openid.net/specs/openid-sharedsignals-framework-1_0-final.html#section-");
-		specLinks.put("CAEPIOP-", "https://openid.github.io/sharedsignals/openid-caep-interoperability-profile-1_0.html#section-");
+		specLinks.put("CAEPIOP-", "https://openid.net/specs/openid-caep-interoperability-profile-1_0-01.html#section-");
 		specLinks.put("OIDRISC-", "https://openid.net/specs/openid-risc-1_0-final.html#section-");
 		specLinks.put("OIDCAEP-", "https://openid.net/specs/openid-caep-1_0-final.html#section-");
 		specLinks.put("CID-SP-", "https://cdn.connectid.com.au/specifications/connectid-fapi-security-profile-03.html#section-");
 		specLinks.put("CID-IDA-", "https://cdn.connectid.com.au/specifications/digitalid-identity-assurance-profile-06.html#section-");
 		specLinks.put("CID-PURPOSE-", "https://cdn.connectid.com.au/specifications/oauth2-purpose-01.html#section-");
 		specLinks.put("CID-CIBA-", "https://cdn.connectid.com.au/specifications/connectid-fapi-ciba-profile-02.html#section-");
-		specLinks.put("OIDFED-", "https://openid.net/specs/openid-federation-1_0-45.html#section-");
+		specLinks.put("OIDFED-", "https://openid.net/specs/openid-federation-1_0-final.html#section-");
 		specLinks.put("CBUAE", "https://openfinanceuae.atlassian.net/wiki/spaces/standardsv1final/pages/151846988/Security+Profile+-+FAPI");
 		specLinks.put("AUTHZEN-", "https://openid.net/specs/authorization-api-1_0.html#section-");
 		specLinks.put("FAPI-ISSUES-", "https://bitbucket.org/openid/fapi/issues/");
+
+		// Confluence heading fragments include the heading text, not only its section number. Keep
+		// the requirement label separate from the published heading fragment so logs retain precise
+		// requirement identifiers while links navigate to the corresponding section. Section labels
+		// match exactly or use a hyphen-delimited requirement suffix, so nested entries do not depend
+		// on insertion order and unrelated longer section numbers cannot match a shorter section.
+		specSectionLinks = new LinkedHashMap<>();
+		String brazilDcr = specLinks.get("BrazilOBDCR-");
+		specSectionLinks.put("BrazilOBDCR-6.1", brazilDcr + "6.1.-Authorization-server");
+		specSectionLinks.put("BrazilOBDCR-7.1.1", brazilDcr + "7.1.1.-Applying-Server-Defaults");
+		specSectionLinks.put("BrazilOBDCR-7.1", brazilDcr + "7.1.-Authorization-server");
+		specSectionLinks.put("BrazilOBDCR-9.3.2",
+			brazilDcr + "9.3.2.-Client-Maintenance---GET-%2Fregister---PUT-%2Fregister---DELETE-%2Fregister");
+
+		String brazilCiba = specLinks.get("BrazilCIBA-");
+		specSectionLinks.put("BrazilCIBA-6.2.2", brazilCiba + "6.2.2.-CIBA-delivery-modes");
+		specSectionLinks.put("BrazilCIBA-6.2.3",
+			brazilCiba + "6.2.3.-login_hint-parameter-and-user-identification");
+		specSectionLinks.put("BrazilCIBA-6.2.4",
+			brazilCiba + "6.2.4.-Client-registration-and-user_code-parameter");
+		specSectionLinks.put("BrazilCIBA-6.2.5", brazilCiba + "6.2.5.-binding_message-parameter");
+		specSectionLinks.put("BrazilCIBA-6.2.6",
+			brazilCiba + "6.2.6.-requested_expiry-parameter-and-the-validity-period-of-the-" +
+				"authentication-request-(expires_in)");
+		specSectionLinks.put("BrazilCIBA-6.2.8",
+			brazilCiba + "6.2.8.-PING-notifications-and-idempotency");
+		specSectionLinks.put("BrazilCIBA-6.3.2", brazilCiba + "6.3.2.-Use-of-login_hint");
+		specSectionLinks.put("BrazilCIBA-6.3.4.1",
+			brazilCiba + "6.3.4.1.-Use-of-poll-mode-as-fallback");
+		specSectionLinks.put("BrazilCIBA-6.3.4", brazilCiba + "6.3.4.-Support-for-ping-mode");
+		specSectionLinks.put("BrazilCIBA-6.3.5",
+			brazilCiba + "6.3.5.-Client-registration-and-user_code-parameter");
+		specSectionLinks.put("BrazilCIBA-6.3.6", brazilCiba + "6.3.6.-binding_message-parameter");
+		specSectionLinks.put("BrazilCIBA-6.3.7", brazilCiba + "6.3.7.-requested_expiry-parameter");
+		specSectionLinks.put("BrazilCIBA-6.3.8",
+			brazilCiba + "6.3.8.-Dynamic-client-registration-(DCR/DCM)");
+
+		String brazilFapi22 = specLinks.get("BrazilOB22-");
+		specSectionLinks.put("BrazilOB22-5.1.1", brazilFapi22 + "5.1.1.-ID-Token");
+		specSectionLinks.put("BrazilOB22-5.1", brazilFapi22 + "5.1.-Authorization-Server");
+		specSectionLinks.put("BrazilOB22-5.2", brazilFapi22 + "5.2.-Cliente-confidencial");
+		specSectionLinks.put("BrazilOB22-6.2",
+			brazilFapi22 + "6.2.-Signing-algorithm-considerations");
+		specSectionLinks.put("BrazilOB22-6.3",
+			brazilFapi22 + "6.3.-Encryption-algorithm-considerations");
+	}
+
+	/**
+	 * Section requirements whose published fragment is not derivable from the section number,
+	 * mapped to the full URL of that section. A requirement links here when it equals a key or
+	 * starts with the key followed by a hyphen; these take precedence over {@link #specLinks}.
+	 *
+	 * @return read-only map of section requirement to section URL
+	 */
+	public static Map<String, String> getSpecSectionLinks() {
+		return Collections.unmodifiableMap(specSectionLinks);
 	}
 
 	private Document logEntry;
@@ -252,12 +328,25 @@ public class LogEntryHelper {
 	}
 
 	public String getRequirementLink(String requirement) {
-		for(String key : specLinks.keySet()) {
-			if(requirement.startsWith(key)) {
-				return specLinks.get(key) + requirement.substring(key.length());
+		for (Map.Entry<String, String> sectionLink : specSectionLinks.entrySet()) {
+			String sectionRequirement = sectionLink.getKey();
+			if (requirement.equals(sectionRequirement) || requirement.startsWith(sectionRequirement + "-")) {
+				return sectionLink.getValue();
 			}
 		}
-		return "";
+		// Longest prefix wins: KSA-OF-1 must not resolve through KSA.
+		String prefix = "";
+		for (String key : specLinks.keySet()) {
+			if (requirement.startsWith(key) && key.length() > prefix.length()) {
+				prefix = key;
+			}
+		}
+		if (prefix.isEmpty()) {
+			return "";
+		}
+		String suffix = requirement.substring(prefix.length());
+		Matcher itemised = SECTION_WITH_ITEM.matcher(suffix);
+		return specLinks.get(prefix) + (itemised.matches() ? itemised.group(1) : suffix);
 	}
 
 	public boolean isBeginNewBlock() {

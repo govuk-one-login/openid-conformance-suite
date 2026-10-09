@@ -21,6 +21,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -60,6 +61,17 @@ public class VariantService {
 
 		this.variantParametersByClass = inClassesWithAnnotation(VariantParameter.class)
 				.collect(toMap(identity(), VariantService::wrapParameter));
+
+		// Fail fast if parameters sharing a variant name disagree on sortOrder — the UI
+		// ordering would otherwise silently differ between plans.
+		variantParametersByClass.values().stream()
+				.collect(groupingBy(p -> p.variantParameter.name()))
+				.forEach((name, params) -> {
+					if (params.stream().mapToInt(p -> p.variantParameter.sortOrder()).distinct().count() > 1) {
+						throw new RuntimeException("Variant parameters named '%s' declare different sortOrder values: %s".formatted(
+								name, params.stream().map(p -> p.parameterClass.getName()).sorted().collect(joining(", "))));
+					}
+				});
 
 		this.testModulesByClass = inClassesWithAnnotation(PublishTestModule.class)
 				.collect(toMap(identity(), this::wrapModule));
@@ -210,37 +222,81 @@ public class VariantService {
 		return new TestPlanHolder(c.asSubclass(TestPlan.class));
 	}
 
+	/**
+	 * Fail fast when an annotation references a variant value string that doesn't exist on the
+	 * parameter's enum — otherwise a renamed or mistyped value silently disables the rule that
+	 * referenced it (an exclusion stops excluding, a configuration field stops appearing, etc.).
+	 */
+	static void requireKnownVariantValue(Class<?> declaringClass, ParameterHolder<?> parameter, String value, String source) {
+		if (!parameter.isKnownValue(value)) {
+			throw new IllegalArgumentException("In %s for %s: '%s' is not a value of variant parameter '%s' (valid values: %s)".formatted(
+					source,
+					declaringClass.getSimpleName(),
+					value,
+					parameter.variantParameter.name(),
+					parameter.valuesAsString()));
+		}
+	}
+
+	// a values list of exactly {"*"} means "all values", see VariantNotApplicableWhen
+	private static boolean isAllValuesWildcard(VariantNotApplicableWhen a) {
+		return a.values().length == 1 && a.values()[0].equals("*");
+	}
+
+	// UI ordering for variant parameters: by sortOrder, ties broken by variant name
+	private static final Comparator<ParameterHolder<?>> BY_SORT_ORDER =
+			Comparator.comparingInt((ParameterHolder<?> p) -> p.variantParameter.sortOrder())
+					.thenComparing(p -> p.variantParameter.name());
+
 	public static class ParameterHolder<T extends Enum<T>> {
 
 		public final VariantParameter variantParameter;
 
 		final Class<T> parameterClass;
+		final List<T> values;
 		final Map<String, T> valuesByString;
 
 		ParameterHolder(Class<T> parameterClass) {
 			this.parameterClass = parameterClass;
 			this.variantParameter = parameterClass.getAnnotation(VariantParameter.class);
-			this.valuesByString = values().stream().collect(toMap(T::toString, identity()));
+			this.values = List.of(parameterClass.getEnumConstants());
+			this.valuesByString = values.stream().collect(toMap(T::toString, identity()));
 			String defaultValue = parameterClass.getAnnotation(VariantParameter.class).defaultValue();
 			if (!defaultValue.equals("")) {
-				this.valuesByString.put("default", this.valuesByString.get(defaultValue));
+				T value = this.valuesByString.get(defaultValue);
+				if (value == null) {
+					throw new IllegalArgumentException("In @VariantParameter for %s: defaultValue '%s' is not one of its values (%s)".formatted(
+							parameterClass.getSimpleName(), defaultValue, valuesAsString()));
+				}
+				this.valuesByString.put("default", value);
 			}
 		}
 
 		// We compare against the toString() value of each constant, so that variant values can include spaces etc.
+		// The literal string "default" also resolves, via the alias key, when the parameter declares a defaultValue.
+		// Unknown strings are an error: silently falling back to the default would hide typos and renamed values.
 		T valueOf(String s) {
 			T v = valuesByString.get(s);
 			if (v == null) {
-				if (valuesByString.containsKey("default")){
-					return valuesByString.get("default");
-				}
-				throw new IllegalArgumentException("Illegal value for variant parameter %s: \"%s\"".formatted(variantParameter.name(), s));
+				throw new IllegalArgumentException("Illegal value for variant parameter %s: \"%s\" (valid values: %s)".formatted(
+						variantParameter.name(), s, valuesAsString()));
 			}
 			return v;
 		}
 
 		List<T> values() {
-			return List.of(parameterClass.getEnumConstants());
+			return values;
+		}
+
+		// The synthetic "default" alias key maps to a constant whose toString differs, so it is
+		// rejected here — unless "default" is genuinely one of the enum's values (e.g. ResponseMode).
+		boolean isKnownValue(String value) {
+			T v = valuesByString.get(value);
+			return v != null && v.toString().equals(value);
+		}
+
+		String valuesAsString() {
+			return values.stream().map(Object::toString).collect(joining(", "));
 		}
 
 		public boolean hasDefault() {
@@ -315,12 +371,12 @@ public class VariantService {
 				});
 
 				this.module.parameters.forEach((param) -> {
-					// is the variant's value supported (not marked as NotApplicable) by test module
+					// is the variant's value supported (not excluded by @VariantNotApplicable / @VariantApplicableOnly) by test module
 					final Class<? extends Enum<?>> variantClass = param.parameter.parameterClass;
 					if (this.variant.containsKey(variantClass)) {
 						final Enum<?> value = this.variant.get(variantClass);
 						if (!param.allowedValues.contains(value)) {
-							throw new RuntimeException("Test plan '" + this.planClass.getSimpleName() + "' module '" + this.module.moduleClass.getSimpleName() + "' requests variant '" + variantClass.getSimpleName() + "' for a value ('" + value + "') test module has an @VariantNotApplicable for");
+							throw new RuntimeException("Test plan '" + this.planClass.getSimpleName() + "' module '" + this.module.moduleClass.getSimpleName() + "' requests variant '" + variantClass.getSimpleName() + "' for a value ('" + value + "') the test module excludes via @VariantNotApplicable / @VariantApplicableOnly");
 
 						}
 						final List<String> hiddenFields = param.hidesConfigurationFields.get(value);
@@ -417,6 +473,13 @@ public class VariantService {
 
 		private List<TestPlanModuleWithVariant> convertModuleListEntry(String testPlanName, List<TestPlan.ModuleListEntry> list) {
 			return list.stream().flatMap(moduleListEntry -> {
+				// applicableWhen values are compared as raw strings at selection time, so a typo'd
+				// value would otherwise silently make the entry never applicable
+				for (TestPlan.VariantCondition condition : moduleListEntry.applicableWhen) {
+					ParameterHolder<?> conditionParameter = parameter(condition.parameter);
+					condition.values.forEach(v -> requireKnownVariantValue(planClass, conditionParameter, v, "applicableWhen"));
+				}
+
 				Map<Class<? extends Enum<?>>, ? extends Enum<?>> variants = moduleListEntry.variant.stream()
 					.map(variant -> {
 						ParameterHolder<?> p = parameter(variant.key); // used to convert specific enum val into a wildcard one
@@ -448,6 +511,15 @@ public class VariantService {
 			} catch (InstantiationException | IllegalAccessException | IllegalArgumentException
 					| InvocationTargetException | NoSuchMethodException | SecurityException e) {
 				throw new RuntimeException("Couldn't create test plan instance for " + planClass.getSimpleName(), e);
+			}
+
+			for (TestPlan.Variant exclusion : planInstance.variantsNotApplicable()) {
+				ParameterHolder<?> excludedParameter = variantParametersByClass.get(exclusion.key);
+				if (excludedParameter == null) {
+					throw new IllegalArgumentException("In variantsNotApplicable() for %s: not a variant parameter: %s".formatted(
+							planClass.getSimpleName(), exclusion.key.getName()));
+				}
+				requireKnownVariantValue(planClass, excludedParameter, exclusion.value, "variantsNotApplicable()");
 			}
 
 			List<TestPlan.ModuleListEntry> list = planInstance.testModulesWithVariants();
@@ -745,7 +817,8 @@ public class VariantService {
 			}
 
 			return values.entrySet().stream()
-					.collect(toMap(e -> e.getKey().variantParameter.name(),
+					.sorted(Map.Entry.comparingByKey(BY_SORT_ORDER))
+					.collect(toOrderedMap(e -> e.getKey().variantParameter.name(),
 							e -> {
 								ParameterHolder<?> p = e.getKey();
 								Set<String> allowed = e.getValue();
@@ -839,6 +912,13 @@ public class VariantService {
 					.collect(groupingBy(a -> moduleParameter.apply(a.parameter()),
 							flatMapping(a -> Arrays.stream(a.values()), toSet())));
 
+			// One value set per annotation (not a union), so annotations on different levels of the
+			// class hierarchy compose as an intersection of the allowed values.
+			Map<ParameterHolder<?>, List<Set<String>>> allValuesApplicableOnly =
+					inCombinedAnnotations(moduleClass, VariantApplicableOnly.class)
+					.collect(groupingBy(a -> moduleParameter.apply(a.parameter()),
+							mapping(a -> Set.of(a.values()), toList())));
+
 			Map<ParameterHolder<?>, Map<String, List<String>>> allConfigurationFields =
 					inCombinedAnnotations(moduleClass, VariantConfigurationFields.class)
 					.collect(groupingBy(a -> moduleParameter.apply(a.parameter()),
@@ -867,10 +947,34 @@ public class VariantService {
 					inCombinedAnnotations(moduleClass, VariantNotApplicableWhen.class)
 					.collect(groupingBy(a -> moduleParameter.apply(a.parameter()), toList()));
 
+			allValuesNotApplicable.forEach((p, values) ->
+					values.forEach(v -> requireKnownVariantValue(moduleClass, p, v, "@VariantNotApplicable")));
+			allValuesApplicableOnly.forEach((p, valueSets) ->
+					valueSets.forEach(values -> {
+						if (values.isEmpty()) {
+							throw new IllegalArgumentException("In @VariantApplicableOnly for %s: values for variant parameter '%s' must not be empty".formatted(
+									moduleClass.getSimpleName(),
+									p.variantParameter.name()));
+						}
+						values.forEach(v -> requireKnownVariantValue(moduleClass, p, v, "@VariantApplicableOnly"));
+					}));
+			requireKnownVariantValues(allConfigurationFields, "@VariantConfigurationFields");
+			requireKnownVariantValues(allHidesConfigurationFields, "@VariantHidesConfigurationFields");
+			requireKnownVariantValues(allSetupMethods, "@VariantSetup");
+			conditionalExclusionAnnotations.forEach((p, annotations) ->
+					annotations.forEach(a -> {
+						if (!isAllValuesWildcard(a)) {
+							Arrays.stream(a.values()).forEach(v -> requireKnownVariantValue(moduleClass, p, v, "@VariantNotApplicableWhen"));
+						}
+						ParameterHolder<?> whenParameter = moduleParameter.apply(a.whenParameter());
+						Arrays.stream(a.hasValues()).forEach(v -> requireKnownVariantValue(moduleClass, whenParameter, v, "@VariantNotApplicableWhen"));
+					}));
+
 			this.parameters = declaredParameters.stream()
 					.map(p -> createTestModuleVariantInfo(
 							p,
 							allValuesNotApplicable.getOrDefault(p, Set.of()),
+							allValuesApplicableOnly.getOrDefault(p, List.of()),
 							allConfigurationFields.getOrDefault(p, Map.of()),
 							allHidesConfigurationFields.getOrDefault(p, Map.of()),
 							allSetupMethods.getOrDefault(p, Map.of()),
@@ -883,6 +987,12 @@ public class VariantService {
 					.collect(groupingBy(p -> p.variantParameter.name(), toSingleParameter()));
 		}
 
+		/** Validates the value-string keys of a per-parameter map of per-value rules. */
+		private void requireKnownVariantValues(Map<ParameterHolder<?>, ? extends Map<String, ?>> valuesByParameter, String source) {
+			valuesByParameter.forEach((p, byValue) ->
+					byValue.keySet().forEach(v -> requireKnownVariantValue(moduleClass, p, v, source)));
+		}
+
 		/**
 		 * Creates a TestModuleVariantInfo, building ConditionalExclusion objects from @VariantNotApplicableWhen annotations.
 		 */
@@ -890,6 +1000,7 @@ public class VariantService {
 		private <T extends Enum<T>> TestModuleVariantInfo<T> createTestModuleVariantInfo(
 				ParameterHolder<T> parameter,
 				Set<String> valuesNotApplicable,
+				List<Set<String>> valuesApplicableOnly,
 				Map<String, List<String>> configurationFields,
 				Map<String, List<String>> hidesConfigurationFields,
 				Map<String, List<Method>> setupMethods,
@@ -907,7 +1018,7 @@ public class VariantService {
 
 				// Determine which values to exclude
 				Set<T> valuesToExclude = new HashSet<>();
-				if (ann.values().length == 1 && ann.values()[0].equals("*")) {
+				if (isAllValuesWildcard(ann)) {
 					// "*" means all values
 					valuesToExclude.addAll(parameter.values());
 				} else {
@@ -931,6 +1042,7 @@ public class VariantService {
 			return new TestModuleVariantInfo<>(
 					parameter,
 					valuesNotApplicable,
+					valuesApplicableOnly,
 					configurationFields,
 					hidesConfigurationFields,
 					setupMethods,
@@ -944,13 +1056,13 @@ public class VariantService {
 		boolean isApplicableForVariant(Map<ParameterHolder<? extends Enum<?>>, Enum<?>> variant) {
 			return parameters.stream()
 					.allMatch(p -> {
-						// Get effective allowed values considering conditional exclusions
-						Set<?> effectiveAllowedValues = p.getAllowedValuesForVariant(variant);
-
-						// If all values are excluded, this parameter is not applicable - skip validation
-						if (effectiveAllowedValues.isEmpty()) {
+						// The conditional exclusions rule the whole parameter out - skip validation
+						if (p.isFullyExcludedForVariant(variant)) {
 							return true;
 						}
+
+						// Get effective allowed values considering conditional exclusions
+						Set<?> effectiveAllowedValues = p.getAllowedValuesForVariant(variant);
 
 						Object v = variant.get(p.parameter);
 						if (v == null) {
@@ -968,7 +1080,8 @@ public class VariantService {
 
 		public Object getVariantSummary() {
 			return parameters.stream()
-					.collect(toMap(p -> p.parameter.variantParameter.name(),
+					.sorted(Comparator.comparing(p -> p.parameter, BY_SORT_ORDER))
+					.collect(toOrderedMap(p -> p.parameter.variantParameter.name(),
 							p -> {
 								Map<String, Object> result = new HashMap<>();
 								result.put("variantInfo", Map.of("displayName", p.parameter.variantParameter.displayName(),
@@ -1140,6 +1253,7 @@ public class VariantService {
 		TestModuleVariantInfo(
 				ParameterHolder<T> parameter,
 				Set<String> valuesNotApplicable,
+				List<Set<String>> valuesApplicableOnly,
 				Map<String, List<String>> configurationFields,
 				Map<String, List<String>> hidesConfigurationFields,
 				Map<String, List<Method>> setupMethods,
@@ -1149,6 +1263,15 @@ public class VariantService {
 
 			this.allowedValues = EnumSet.allOf(parameter.parameterClass);
 			valuesNotApplicable.forEach(s -> this.allowedValues.remove(parameter.valueOf(s)));
+			valuesApplicableOnly.forEach(values ->
+					this.allowedValues.retainAll(values.stream().map(parameter::valueOf).collect(toSet())));
+			if (this.allowedValues.isEmpty()) {
+				// With no value left the module could never be selected, which is never what the
+				// annotations meant to ask for.
+				throw new IllegalArgumentException("Variant parameter '%s' has no applicable values left: the @VariantNotApplicable / @VariantApplicableOnly annotations in the class hierarchy exclude every value of %s".formatted(
+						parameter.variantParameter.name(),
+						parameter.parameterClass.getSimpleName()));
+			}
 
 			this.configurationFields = configurationFields.entrySet().stream()
 					.collect(toMap(e -> parameter.valueOf(e.getKey()), Map.Entry::getValue));
@@ -1177,7 +1300,8 @@ public class VariantService {
 
 		/**
 		 * Returns the allowed values for this parameter given the current variant selection.
-		 * Takes into account both static @VariantNotApplicable and conditional @VariantNotApplicableWhen.
+		 * Takes into account the static @VariantNotApplicable / @VariantApplicableOnly and the
+		 * conditional @VariantNotApplicableWhen.
 		 */
 		Set<T> getAllowedValuesForVariant(Map<ParameterHolder<? extends Enum<?>>, Enum<?>> variant) {
 			Set<T> effective = EnumSet.copyOf(allowedValues);
@@ -1190,11 +1314,21 @@ public class VariantService {
 		}
 
 		/**
-		 * Returns true if this parameter is entirely excluded for the given variant selection
-		 * (all values are conditionally excluded).
+		 * Returns true if this parameter is not applicable for the given variant selection: the
+		 * conditional @VariantNotApplicableWhen exclusions on their own cover every value.
+		 *
+		 * Static exclusions do not count. A module whose statically allowed values are all
+		 * conditionally excluded has no value it can run under, so it is not applicable for the
+		 * selection, rather than applicable under every value.
 		 */
 		boolean isFullyExcludedForVariant(Map<ParameterHolder<? extends Enum<?>>, Enum<?>> variant) {
-			return getAllowedValuesForVariant(variant).isEmpty();
+			Set<T> remaining = EnumSet.allOf(parameter.parameterClass);
+
+			for (ConditionalExclusion<T> exclusion : conditionalExclusions) {
+				remaining.removeAll(exclusion.getExcludedValues(variant));
+			}
+
+			return remaining.isEmpty();
 		}
 
 		/**

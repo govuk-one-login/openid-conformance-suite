@@ -23,6 +23,22 @@ public interface OIDSSFEventStore {
 
 	boolean hasEventsForStream(String streamId);
 
+	/**
+	 * Snapshot of the events currently queued for delivery (not yet handed to the
+	 * receiver via push or poll), in queue order.
+	 */
+	List<OIDSSFSecurityEvent> getQueuedEvents(String streamId);
+
+	/**
+	 * Snapshot of every stored event for the stream that has neither been
+	 * acknowledged via {@link #registerAckForStreamEvent} nor reported as an error
+	 * via {@link #registerErrorForStreamEvent} (setErrs is the receiver's resolution
+	 * of a SET too). Note that push deliveries are not acknowledged through the
+	 * event store, so for push streams this returns all stored events regardless of
+	 * delivery outcome.
+	 */
+	List<OIDSSFSecurityEvent> getUnacknowledgedEvents(String streamId);
+
 	void purgeStreamEvents(String streamId);
 
 	OIDSSFSecurityEvent registerAckForStreamEvent(String streamId, String jti);

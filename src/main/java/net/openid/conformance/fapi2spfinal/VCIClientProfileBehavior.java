@@ -10,8 +10,11 @@ import net.openid.conformance.condition.as.CreateSdJwtCredential;
 import net.openid.conformance.condition.as.GenerateCredentialNonce;
 import net.openid.conformance.condition.as.GenerateCredentialNonceResponse;
 import net.openid.conformance.condition.client.BuildVCIDCAPIRequest;
+import net.openid.conformance.condition.client.EnsureIncomingRequestBodyIsEmpty;
+import net.openid.conformance.condition.client.EnsureIncomingUrlQueryIsEmpty;
 import net.openid.conformance.condition.rs.ClearAccessTokenFromRequest;
 import net.openid.conformance.condition.rs.CreateResourceEndpointDpopErrorResponse;
+import net.openid.conformance.condition.rs.EnsureIncomingRequestMethodIsGet;
 import net.openid.conformance.condition.rs.EnsureIncomingRequestMethodIsPost;
 import net.openid.conformance.frontchannel.BrowserControl;
 import net.openid.conformance.sequence.AbstractConditionSequence;
@@ -48,17 +51,22 @@ import net.openid.conformance.vci10wallet.condition.VCIValidateCredentialRequest
 import net.openid.conformance.vci10wallet.condition.VCIValidateCredentialRequestJwtProof;
 import net.openid.conformance.vci10wallet.condition.VCIValidateCredentialRequestStructure;
 import net.openid.conformance.vci10wallet.condition.VCIValidateNotificationRequest;
+import net.openid.conformance.vci10wallet.condition.VCIVerifyCredentialOfferRequestId;
 import net.openid.conformance.vci10wallet.condition.VCIVerifyIssuerStateInAuthorizationRequest;
 import net.openid.conformance.vci10wallet.condition.ValidateKeyAttestationX5cCertificateChain;
 import net.openid.conformance.condition.as.clientattestation.AddClientAttestationSigningAlgValuesSupportedToServerConfiguration;
 import net.openid.conformance.vci10wallet.condition.clientattestation.VCIRegisterClientAttestationTrustAnchor;
 import net.openid.conformance.vci10wallet.condition.clientattestation.VCIRegisterKeyAttestationTrustAnchor;
+import net.openid.conformance.oauth.statuslists.StatusListCwt;
+import net.openid.conformance.vci10wallet.condition.statuslist.VCIGenerateCwtStatusListToken;
 import net.openid.conformance.vci10wallet.condition.statuslist.VCIGenerateJwtStatusListToken;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 
+import java.util.Base64;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -226,7 +234,7 @@ public class VCIClientProfileBehavior extends FAPI2ClientProfileBehavior {
 		return new AbstractConditionSequence() {
 			@Override
 			public void evaluate() {
-				callAndStopOnFailure(VCIGenerateIssuerState.class, "OID4VCI-1FINAL-5.1.3-2.1");
+				callAndStopOnFailure(VCIGenerateIssuerState.class, "OID4VCI-1FINAL-5.1.3");
 				callAndStopOnFailure(new VCIInjectCredentialConfigurationIdHint(fallbackCredentialConfigurationId));
 			}
 		};
@@ -375,13 +383,13 @@ public class VCIClientProfileBehavior extends FAPI2ClientProfileBehavior {
 	@Override
 	public PathDispatch getProfileSpecificPathDispatch(String requestId, String path) {
 		if (NONCE_PATH.equals(path)) {
-			return buildNonceDispatch(requestId);
+			return buildNonceDispatch();
 		}
 		if (NOTIFICATION_PATH.equals(path)) {
-			return buildNotificationDispatch(requestId);
+			return buildNotificationDispatch();
 		}
 		if (isCredentialOfferPath(path)) {
-			return buildCredentialOfferDispatch(requestId, path);
+			return buildCredentialOfferDispatch(null);
 		}
 		if (isStatusListsPath(path)) {
 			// statuslists is served imperatively below — the response shape branches on
@@ -390,7 +398,7 @@ public class VCIClientProfileBehavior extends FAPI2ClientProfileBehavior {
 			return null;
 		}
 		// CREDENTIAL_PATH
-		return buildCredentialDispatch(requestId);
+		return buildCredentialDispatch();
 	}
 
 	@Override
@@ -412,30 +420,43 @@ public class VCIClientProfileBehavior extends FAPI2ClientProfileBehavior {
 
 	/**
 	 * OID4VCI 1.0 Final 4.1.3 credential offer endpoint (by reference): the wallet
-	 * dereferences the {@code credential_offer_uri} we handed it in {@link #onStart()}.
-	 * Block bookkeeping here, response via {@link #buildCredentialOfferResponse}.
+	 * dereferences the {@code credential_offer_uri} it was handed when the offer was
+	 * presented. Single implementation shared by the FAPI2SP client tests
+	 * ({@link #getProfileSpecificPathDispatch}, no additional checks) and the wallet
+	 * modules ({@code AbstractVCIWalletTest.credentialOfferEndpoint}, which passes its
+	 * mTLS certificate checks). Block and incoming_request bookkeeping belong to the
+	 * driver ({@code AbstractFAPI2SPFinalClientTest.runPathDispatch}).
+	 *
+	 * <p>{@code additionalRequestChecks} are extra checks to run before the shared ones;
+	 * may be {@code null}.
 	 */
-	private PathDispatch buildCredentialOfferDispatch(String requestId, String path) {
+	public static PathDispatch buildCredentialOfferDispatch(ConditionSequence additionalRequestChecks) {
 		ConditionSequence sequence = new AbstractConditionSequence() {
 			@Override
 			public void evaluate() {
-				call(exec().startBlock("Credential offer endpoint").mapKey("incoming_request", requestId));
-				call(exec().unmapKey("incoming_request").endBlock());
+				if (additionalRequestChecks != null) {
+					call(additionalRequestChecks);
+				}
+				callAndContinueOnFailure(EnsureIncomingRequestMethodIsGet.class, ConditionResult.FAILURE, "OID4VCI-1FINAL-4.1.3");
+				callAndContinueOnFailure(EnsureIncomingUrlQueryIsEmpty.class, ConditionResult.WARNING, "OID4VCI-1FINAL-4.1.3");
+				callAndContinueOnFailure(EnsureIncomingRequestBodyIsEmpty.class, ConditionResult.WARNING, "OID4VCI-1FINAL-4.1.3");
+				// WARNING: a wrong id gets the spec-correct 404 either way; the warning
+				// surfaces the mismatch (with both ids) in the test log for debugging.
+				callAndContinueOnFailure(VCIVerifyCredentialOfferRequestId.class, ConditionResult.WARNING, "OID4VCI-1FINAL-4.1.3");
 			}
 		};
-		return new PathDispatch(sequence, m -> buildCredentialOfferResponse(m.getEnv(), path));
+		return new PathDispatch("Credential offer endpoint", sequence,
+			m -> buildCredentialOfferResponse(m.getEnv()));
 	}
 
 	/**
 	 * Response for a {@code credential_offer/{id}} request: the stored offer (JSON,
-	 * {@code Cache-Control: no-cache}) when the id in the path matches the one minted by
-	 * {@link VCICreateCredentialOfferUri}, 404 otherwise. Shared by the wallet modules
-	 * ({@code AbstractVCIWalletTest.credentialOfferEndpoint}) and the FAPI2SP client tests.
+	 * {@code Cache-Control: no-cache}) when {@link VCIVerifyCredentialOfferRequestId}
+	 * matched the path id against the one minted by {@link VCICreateCredentialOfferUri},
+	 * 404 otherwise.
 	 */
-	public static ResponseEntity<Object> buildCredentialOfferResponse(Environment env, String path) {
-		String credentialOfferId = path.substring(path.lastIndexOf('/') + 1);
-		String expectedCredentialOfferId = env.getString("vci", "credential_offer_id");
-		if (expectedCredentialOfferId != null && expectedCredentialOfferId.equals(credentialOfferId)) {
+	public static ResponseEntity<Object> buildCredentialOfferResponse(Environment env) {
+		if (env.getString("vci", "credential_offer_id_matched") != null) {
 			JsonElement credentialOffer = env.getElementFromObject("vci", "credential_offer");
 			return ResponseEntity.status(HttpStatus.OK)
 				.contentType(MediaType.APPLICATION_JSON)
@@ -486,14 +507,30 @@ public class VCIClientProfileBehavior extends FAPI2ClientProfileBehavior {
 				response = ResponseEntity.notFound().build();
 			} else {
 				env.putString("current_status_list_id", statusListId);
-				module.doCallAndContinueOnFailure(VCIGenerateJwtStatusListToken.class,
-					ConditionResult.INFO, "OTSL-5.1");
-				String currentStatusListJwt = env.getString("current_status_list_jwt");
 				// TODO add cors headers
-				// TODO handle time query parameter, see https://datatracker.ietf.org/doc/html/draft-ietf-oauth-status-list-15#section-8.4
-				response = ResponseEntity.ok()
-					.header(HttpHeaders.CONTENT_TYPE, "application/statuslist+jwt")
-					.body(currentStatusListJwt);
+				if (env.getString("status_list_endpoint_request", "query_string_params.time") != null) {
+					// draft-ietf-oauth-status-list section 8.4: historical resolution is not
+					// supported, so a request with the time query parameter gets a 501
+					response = ResponseEntity.status(HttpStatus.NOT_IMPLEMENTED)
+						.body("Historical status resolution (the time query parameter) is not supported");
+				} else if (wantsCwtStatusList(env)) {
+					// mdoc holders ask for the CWT representation, the only one ISO/IEC 18013-5
+					// 12.3.6.3 permits for an MSO revocation list
+					module.doCallAndContinueOnFailure(VCIGenerateCwtStatusListToken.class,
+						ConditionResult.INFO, "OTSL-5.2", "ISO18013-5-12.3.6.3");
+					String currentStatusListCwt = env.getString("current_status_list_cwt");
+					response = ResponseEntity.ok()
+						.header(HttpHeaders.CONTENT_TYPE, StatusListCwt.CONTENT_TYPE)
+						.body(currentStatusListCwt == null
+							? null : Base64.getDecoder().decode(currentStatusListCwt));
+				} else {
+					module.doCallAndContinueOnFailure(VCIGenerateJwtStatusListToken.class,
+						ConditionResult.INFO, "OTSL-5.1");
+					String currentStatusListJwt = env.getString("current_status_list_jwt");
+					response = ResponseEntity.ok()
+						.header(HttpHeaders.CONTENT_TYPE, "application/statuslist+jwt")
+						.body(currentStatusListJwt);
+				}
 			}
 		}
 
@@ -501,8 +538,25 @@ public class VCIClientProfileBehavior extends FAPI2ClientProfileBehavior {
 		return response;
 	}
 
-	static String getStatusListUrl(Environment env, String statusListId) {
-		return env.getString("server", "issuer") + STATUSLISTS_PATH + "/" + statusListId;
+	/**
+	 * Whether the request asked for the CWT representation of the status list. The JWT
+	 * representation stays the default, so a request without an Accept header (or one that only
+	 * asks for the JWT representation) is served as before.
+	 */
+	private static boolean wantsCwtStatusList(Environment env) {
+		String accept = env.getString("status_list_endpoint_request", "headers.accept");
+		return accept != null && accept.toLowerCase(Locale.ROOT)
+			.contains(StatusListCwt.CONTENT_TYPE);
+	}
+
+	/**
+	 * The URL of one of the Token Status Lists the emulated issuer serves. The single source of
+	 * the {@code statuslists/} path: the status list aggregation response, the tokens the status
+	 * list endpoint signs and the status references embedded in issued credentials must all agree.
+	 */
+	public static String getStatusListUrl(Environment env, String statusListId) {
+		String issuer = env.getString("server", "issuer");
+		return (issuer == null ? "" : issuer) + STATUSLISTS_PATH + "/" + statusListId;
 	}
 
 	/**
@@ -517,25 +571,32 @@ public class VCIClientProfileBehavior extends FAPI2ClientProfileBehavior {
 	}
 
 	/**
+	 * The Token Status List URI to reference from the MSO's status element of issued mdoc
+	 * credentials (ISO/IEC 18013-5 12.3.6.2). Default is none ({@code null}); the HAIP profile
+	 * overrides it, mirroring {@link #additionalSdJwtClaims()} for SD-JWT. Public so the
+	 * wallet's imperative credential-issuance path can read it.
+	 */
+	public String additionalMdocStatusListUri() {
+		return null;
+	}
+
+	/**
 	 * OID4VCI 1.0 Final 7.2 nonce endpoint — generates a fresh c_nonce that the wallet
 	 * binds into the credential request proof JWT. Single-sequence dispatch: condition
 	 * sequence does the validation + generation; response builder reads the prepared
 	 * response from env. Mirrors AbstractVCIWalletTest.nonceEndpoint.
 	 */
-	private PathDispatch buildNonceDispatch(String requestId) {
+	private PathDispatch buildNonceDispatch() {
 		ConditionSequence sequence = new AbstractConditionSequence() {
 			@Override
 			public void evaluate() {
-				call(exec().startBlock("Nonce endpoint"));
-				call(exec().mapKey("incoming_request", requestId));
 				callAndStopOnFailure(CreateFapiInteractionIdIfNeeded.class, "FAPI2-IMP-2.1.1");
 				callAndContinueOnFailure(EnsureIncomingRequestMethodIsPost.class, ConditionResult.FAILURE, "OID4VCI-1FINAL-7.1");
 				callAndStopOnFailure(GenerateCredentialNonce.class, "OID4VCI-1FINAL-7");
 				callAndStopOnFailure(GenerateCredentialNonceResponse.class, "OID4VCI-1FINAL-7.2");
-				call(exec().unmapKey("incoming_request").endBlock());
 			}
 		};
-		return new PathDispatch(sequence, m -> {
+		return new PathDispatch("Nonce endpoint", sequence, m -> {
 			JsonObject body = m.getEnv().getObject("credential_nonce_response");
 			JsonObject headers = m.getEnv().getObject("credential_nonce_response_headers");
 			return ResponseEntity.status(HttpStatus.OK)
@@ -564,14 +625,12 @@ public class VCIClientProfileBehavior extends FAPI2ClientProfileBehavior {
 	 * — original returned 400 (bearer-token error); the new path halts the test on the
 	 * sender-constrain failure. Both indicate a broken client.
 	 */
-	private PathDispatch buildCredentialDispatch(String requestId) {
+	private PathDispatch buildCredentialDispatch() {
 		final Map<String, Object> additionalClaims = additionalSdJwtClaims();
+		final String mdocStatusListUri = additionalMdocStatusListUri();
 		ConditionSequence sequence = new AbstractConditionSequence() {
 			@Override
 			public void evaluate() {
-				call(exec().startBlock("Credential endpoint"));
-				call(exec().mapKey("incoming_request", requestId));
-
 				// Resource-endpoint request validation: sender-constrain proof, access-token
 				// validation (DPoP jkt + proof ath / mTLS), and FAPI resource headers.
 				// Halts on hard failures inside the embedded sequence.
@@ -686,7 +745,7 @@ public class VCIClientProfileBehavior extends FAPI2ClientProfileBehavior {
 					.skipIfElementPresent("vci", "credential_error_response")
 					.skipIfStringPresent("resource_endpoint_dpop_nonce_error")
 					.onFail(ConditionResult.FAILURE));
-				call(condition(CreateMdocCredentialForVCI.class)
+				call(condition(new CreateMdocCredentialForVCI(mdocStatusListUri))
 					.skipIfElementPresent("vci", "credential_error_response")
 					.skipIfStringPresent("resource_endpoint_dpop_nonce_error")
 					.skipIfElementMissing("vci", "format_mso_mdoc")
@@ -716,11 +775,9 @@ public class VCIClientProfileBehavior extends FAPI2ClientProfileBehavior {
 					.skipIfElementPresent("vci", "credential_error_response")
 					.skipIfStringPresent("resource_endpoint_dpop_nonce_error")
 					.onFail(ConditionResult.FAILURE));
-
-				call(exec().unmapKey("incoming_request").endBlock());
 			}
 		};
-		return new PathDispatch(sequence, m -> {
+		return new PathDispatch("Credential endpoint", sequence, m -> {
 			// DPoP-nonce-error path: sender-constrain populated
 			// resource_endpoint_dpop_nonce_error and the sequence ran
 			// CreateResourceEndpointDpopErrorResponse. Return the prepared 401 response
@@ -766,7 +823,7 @@ public class VCIClientProfileBehavior extends FAPI2ClientProfileBehavior {
 	 * notification-specific validation, return 204 on success or 400 with the error
 	 * body when validation populated {@code vci.notification_error_response} per § 11.3.
 	 */
-	private PathDispatch buildNotificationDispatch(String requestId) {
+	private PathDispatch buildNotificationDispatch() {
 		// Clear any previous notification error response so subsequent calls aren't
 		// poisoned. The sequence runs after this build call, so the clear happens before
 		// any condition observes the env.
@@ -777,8 +834,6 @@ public class VCIClientProfileBehavior extends FAPI2ClientProfileBehavior {
 		ConditionSequence sequence = new AbstractConditionSequence() {
 			@Override
 			public void evaluate() {
-				call(exec().startBlock("Notification endpoint"));
-				call(exec().mapKey("incoming_request", requestId));
 				// Full resource-endpoint request validation: sender-constrain proof,
 				// access-token validation, FAPI resource headers. Matches the wallet's
 				// notification endpoint at AbstractVCIWalletTest.notificationEndpoint.
@@ -800,10 +855,9 @@ public class VCIClientProfileBehavior extends FAPI2ClientProfileBehavior {
 					.onFail(ConditionResult.WARNING)
 					.requirements("OID4VCI-1FINAL-11.1")
 					.dontStopOnFailure());
-				call(exec().unmapKey("incoming_request").endBlock());
 			}
 		};
-		return new PathDispatch(sequence, m -> {
+		return new PathDispatch("Notification endpoint", sequence, m -> {
 			// DPoP-nonce-error path: sender-constrain populated
 			// resource_endpoint_dpop_nonce_error and the sequence ran
 			// CreateResourceEndpointDpopErrorResponse. Return the prepared 401 response

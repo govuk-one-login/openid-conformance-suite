@@ -23,7 +23,6 @@ import net.openid.conformance.condition.client.AddCibaUserCodeFalseToDynamicRegi
 import net.openid.conformance.condition.client.AddClientCredentialsGrantTypeToDynamicRegistrationRequest;
 import net.openid.conformance.condition.client.AddClientNameToDynamicRegistrationRequest;
 import net.openid.conformance.condition.client.AddClientNotificationTokenToAuthorizationEndpointRequest;
-import net.openid.conformance.condition.client.AddClientX509CertificateClaimToPublicJWKs;
 import net.openid.conformance.condition.client.AddEmptyResponseTypesArrayToDynamicRegistrationRequest;
 import net.openid.conformance.condition.client.AddExpToRequestObject;
 import net.openid.conformance.condition.client.AddHintToAuthorizationEndpointRequest;
@@ -32,7 +31,6 @@ import net.openid.conformance.condition.client.AddIdTokenSigningAlgPS256ToDynami
 import net.openid.conformance.condition.client.AddIssToRequestObject;
 import net.openid.conformance.condition.client.AddJtiToRequestObject;
 import net.openid.conformance.condition.client.AddNbfToRequestObject;
-import net.openid.conformance.condition.client.AddPublicJwksToDynamicRegistrationRequest;
 import net.openid.conformance.condition.client.AddRequestToBackchannelAuthenticationEndpointRequest;
 import net.openid.conformance.condition.client.AddScopeToAuthorizationEndpointRequest;
 import net.openid.conformance.condition.client.AddTLSBoundAccessTokensTrueToDynamicRegistrationRequest;
@@ -77,6 +75,7 @@ import net.openid.conformance.condition.client.CreateRandomClientNotificationTok
 import net.openid.conformance.condition.client.CreateTokenEndpointRequestForCIBAGrant;
 import net.openid.conformance.condition.client.EnsureErrorTokenEndpointInvalidRequest;
 import net.openid.conformance.condition.client.EnsureErrorTokenEndpointSlowdownOrAuthorizationPending;
+import net.openid.conformance.condition.client.EnsureHttpResponseBodyIsEmpty;
 import net.openid.conformance.condition.client.EnsureIdTokenContainsKid;
 import net.openid.conformance.condition.client.EnsureMinimumAccessTokenEntropy;
 import net.openid.conformance.condition.client.EnsureMinimumAccessTokenLength;
@@ -85,6 +84,7 @@ import net.openid.conformance.condition.client.EnsureMinimumAuthenticationReques
 import net.openid.conformance.condition.client.EnsureMinimumRefreshTokenEntropy;
 import net.openid.conformance.condition.client.EnsureMinimumRefreshTokenLength;
 import net.openid.conformance.condition.client.EnsureRecommendedAuthenticationRequestIdEntropy;
+import net.openid.conformance.condition.client.EnsureRegisteredCIBANotificationEndpointMatches;
 import net.openid.conformance.condition.client.EnsureResourceResponseReturnedJsonContentType;
 import net.openid.conformance.condition.client.ExpectExpiredTokenErrorFromTokenEndpoint;
 import net.openid.conformance.condition.client.ExtractAccessTokenFromTokenResponse;
@@ -100,15 +100,12 @@ import net.openid.conformance.condition.client.ExtractRefreshTokenFromTokenRespo
 import net.openid.conformance.condition.client.ExtractRtHash;
 import net.openid.conformance.condition.client.ExtractTLSTestValuesFromOBResourceConfiguration;
 import net.openid.conformance.condition.client.ExtractTLSTestValuesFromResourceConfiguration;
-import net.openid.conformance.condition.client.FAPIBrazilValidateIdTokenExp;
 import net.openid.conformance.condition.client.FAPIBrazilValidateIdTokenSigningAlg;
 import net.openid.conformance.condition.client.FAPICIBAValidateIdTokenAuthRequestIdClaims;
 import net.openid.conformance.condition.client.FAPICIBAValidateRtHash;
 import net.openid.conformance.condition.client.FAPIValidateIdTokenEncryptionAlg;
 import net.openid.conformance.condition.client.FAPIValidateIdTokenSigningAlg;
 import net.openid.conformance.condition.client.FetchServerKeys;
-import net.openid.conformance.condition.client.GenerateMTLSCertificateFromJWKs;
-import net.openid.conformance.condition.client.GeneratePS256ClientJWKsWithKeyID;
 import net.openid.conformance.condition.client.GetDynamicServerConfiguration;
 import net.openid.conformance.condition.client.GetResourceEndpointConfiguration;
 import net.openid.conformance.condition.client.GetStaticClient2Configuration;
@@ -139,6 +136,9 @@ import net.openid.conformance.condition.client.ValidateIdTokenNotIncludeCHashAnd
 import net.openid.conformance.condition.client.ValidateMTLSCertificates2Header;
 import net.openid.conformance.condition.client.ValidateMTLSCertificatesAsX509;
 import net.openid.conformance.condition.client.ValidateMTLSCertificatesHeader;
+import net.openid.conformance.condition.client.EnsureNotificationEndpointRequestHasClientCertificate;
+import net.openid.conformance.condition.client.RejectNonMTLSCIBANotificationEndpoint;
+import net.openid.conformance.condition.client.WaitForBrazilResourcesResponse;
 import net.openid.conformance.condition.common.CheckCIBAServerConfiguration;
 import net.openid.conformance.condition.common.CheckDistinctKeyIdValueInClientJWKs;
 import net.openid.conformance.condition.common.CheckForKeyIdInClientJWKs;
@@ -173,7 +173,10 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 
 @VariantParameters({
@@ -185,7 +188,6 @@ import java.util.function.Supplier;
 @ConfigurationFields({
 	"server.discoveryUrl",
 	"client.scope",
-	"client.jwks",
 	"client.hint_type",
 	"client.hint_value",
 	"client.login_hint",
@@ -194,14 +196,7 @@ import java.util.function.Supplier;
 	"client.payment_currency",
 	"client.payment_beneficiary_name",
 	"client.payment_desc",
-	"mtls.key",
-	"mtls.cert",
-	"mtls.ca",
 	"client2.scope",
-	"client2.jwks",
-	"mtls2.key",
-	"mtls2.cert",
-	"mtls2.ca",
 	"resource.resourceUrl"
 })
 @VariantNotApplicable(parameter = ClientAuthType.class, values = {
@@ -210,7 +205,20 @@ import java.util.function.Supplier;
 @VariantNotApplicable(parameter = CIBAMode.class, values = { "push" })
 @VariantConfigurationFields(parameter = ClientRegistration.class, value = "static_client", configurationFields = {
 	"client.client_id",
-	"client2.client_id"
+	"client.jwks",
+	"mtls.key",
+	"mtls.cert",
+	"mtls.ca",
+	"client2.client_id",
+	"client2.jwks",
+	"mtls2.key",
+	"mtls2.cert",
+	"mtls2.ca"
+})
+@VariantHidesConfigurationFields(parameter = ClientRegistration.class, value = "static_client", configurationFields = {
+	"directory.discoveryUrl",
+	"directory.client_id",
+	"directory.apibase"
 })
 @VariantConfigurationFields(parameter = ClientRegistration.class, value = "dynamic_client", configurationFields = {
 	"client.client_name",
@@ -219,13 +227,25 @@ import java.util.function.Supplier;
 	"client2.initial_access_token"
 })
 @VariantConfigurationFields(parameter = FAPICIBAProfile.class, value = "openbanking_brazil", configurationFields = {
+	"client.jwks",
 	"client.org_jwks",
-	"client.acr_value",
+	"mtls.key",
+	"mtls.cert",
+	"mtls.ca",
+	"client2.jwks",
+	"mtls2.key",
+	"mtls2.cert",
+	"mtls2.ca",
 	"consent.productType",
 	"resource.consentUrl",
 	"resource.brazilCpf",
 	"resource.brazilCnpj",
-	"directory.keystore"
+	"resource.brazilLoggedUserName",
+	"directory.discoveryUrl",
+	"directory.client_id",
+	"directory.apibase",
+	"directory.keystore",
+	"client.brazil_ciba_maximum_expiry"
 })
 @VariantHidesConfigurationFields(parameter = FAPICIBAProfile.class, value = "openbanking_brazil", configurationFields = {
 	"client.hint_type",
@@ -257,16 +277,6 @@ import java.util.function.Supplier;
 	"client.hint_type",
 	"client.hint_value"
 })
-@VariantHidesConfigurationFields(parameter = ClientRegistration.class, value = "dynamic_client", configurationFields = {
-	"client.jwks",
-	"mtls.cert",
-	"mtls.key",
-	"mtls.ca",
-	"client2.jwks",
-	"mtls2.cert",
-	"mtls2.key",
-	"mtls2.ca"
-})
 public abstract class AbstractFAPICIBAID1 extends AbstractTestModule {
 
 	// for variants to fill in by calling the setup... family of methods
@@ -276,6 +286,8 @@ public abstract class AbstractFAPICIBAID1 extends AbstractTestModule {
 	private Class<? extends ConditionSequence> supportMTLSEndpointAliases;
 
 	protected FAPICIBAServerProfileBehavior profileBehavior;
+
+	private final Set<String> resourceEndpointRequestedConsents = new HashSet<>();
 
 	// this is also used to control if the test does the ping or poll behaviours for waiting for the user to
 	// authenticate
@@ -366,8 +378,8 @@ public abstract class AbstractFAPICIBAID1 extends AbstractTestModule {
 	{
 		@Override
 		public void evaluate() {
-			callAndContinueOnFailure(FAPIBrazilValidateIdTokenSigningAlg.class, Condition.ConditionResult.FAILURE, "BrazilOB-6.1-1");
-			callAndContinueOnFailure(FAPIBrazilValidateIdTokenExp.class, Condition.ConditionResult.FAILURE, "BrazilCIBA-5.2.2");
+			callAndContinueOnFailure(FAPIBrazilValidateIdTokenSigningAlg.class,
+				Condition.ConditionResult.FAILURE, "BrazilOB22-6.2");
 		}
 	}
 
@@ -393,6 +405,7 @@ public abstract class AbstractFAPICIBAID1 extends AbstractTestModule {
 
 		testType = getVariant(CIBAMode.class);
 		env.putString("ciba_mode", testType.name());
+		env.putBoolean("notification_endpoint_requires_mtls", profileBehavior.notificationEndpointRequiresMTLS());
 
 		callAndStopOnFailure(CreateCIBANotificationEndpointUri.class);
 
@@ -477,7 +490,11 @@ public abstract class AbstractFAPICIBAID1 extends AbstractTestModule {
 			eventLog.startBlock("First client: registering client using dynamic client registration");
 			callAndStopOnFailure(StoreOriginalClientConfiguration.class);
 			callAndStopOnFailure(ExtractClientNameFromStoredConfig.class);
-			callAndStopOnFailure(ExtractInitialAccessTokenFromStoredConfig.class);
+			if (profileBehavior.shouldUseInitialAccessTokenForRegistration()) {
+				callAndStopOnFailure(ExtractInitialAccessTokenFromStoredConfig.class);
+			} else {
+				env.removeNativeValue("initial_access_token");
+			}
 			registerClient();
 			break;
 		}
@@ -512,7 +529,11 @@ public abstract class AbstractFAPICIBAID1 extends AbstractTestModule {
 			eventLog.startBlock("Second client: registering client using dynamic client registration");
 			callAndStopOnFailure(StoreOriginalClient2Configuration.class);
 			callAndStopOnFailure(ExtractClientNameFromStoredConfig.class);
-			callAndStopOnFailure(ExtractInitialAccessTokenFromStoredConfig.class);
+			if (profileBehavior.shouldUseInitialAccessTokenForRegistration()) {
+				callAndStopOnFailure(ExtractInitialAccessTokenFromStoredConfig.class);
+			} else {
+				env.removeNativeValue("initial_access_token");
+			}
 			registerClient();
 			break;
 		}
@@ -541,12 +562,10 @@ public abstract class AbstractFAPICIBAID1 extends AbstractTestModule {
 		expose("client_name", env.getString("dynamic_registration_request", "client_name"));
 		env.putString("client_name", env.getString("dynamic_registration_request", "client_name"));
 
-		callAndStopOnFailure(GeneratePS256ClientJWKsWithKeyID.class);
-		callAndStopOnFailure(GenerateMTLSCertificateFromJWKs.class);
-		callAndStopOnFailure(AddClientX509CertificateClaimToPublicJWKs.class);
+		call(profileBehavior.getClientRegistrationCredentialSetupSteps(isSecondClient()));
 
 		callAndStopOnFailure(AddCibaGrantTypeToDynamicRegistrationRequest.class, "CIBA-4");
-		callAndStopOnFailure(AddPublicJwksToDynamicRegistrationRequest.class, "RFC7591-2");
+		call(profileBehavior.getClientRegistrationKeyPublicationSteps());
 		callAndStopOnFailure(AddCibaUserCodeFalseToDynamicRegistrationRequest.class);
 
 		switch (testType) {
@@ -576,8 +595,11 @@ public abstract class AbstractFAPICIBAID1 extends AbstractTestModule {
 		callAndStopOnFailure(AddTLSBoundAccessTokensTrueToDynamicRegistrationRequest.class);
 
 		call(sequence(CallDynamicRegistrationEndpointAndVerifySuccessfulResponse.class));
-
-		// TODO: we currently do little verification of the dynamic registration response
+		call(profileBehavior.getClientRegistrationResponseValidationSteps());
+		if (testType == CIBAMode.PING) {
+			callAndStopOnFailure(EnsureRegisteredCIBANotificationEndpointMatches.class,
+				Condition.ConditionResult.FAILURE);
+		}
 
 		// The tests expect scope to be part of the 'client' object, but it's not part of DCR so we need to manually
 		// copy it across.
@@ -659,13 +681,10 @@ public abstract class AbstractFAPICIBAID1 extends AbstractTestModule {
 		callAndStopOnFailure(AddHintToAuthorizationEndpointRequest.class, "CIBA-7.1");
 
 
-		// The spec also defines these parameters that we don't currently set:
-		// binding_message
-		// user_code
-
-		// FIXME: this will need tweaking for OB tests; we don't need a binding message there as the
-		// intent id contains sufficient context
-		callAndStopOnFailure(AddBindingMessageToAuthorizationEndpointRequest.class, "FAPI-CIBA-5.2.2-2");
+		// user_code is not set by the base happy path.
+		if (profileBehavior.shouldAddBindingMessageToAuthorizationEndpointRequest()) {
+			callAndStopOnFailure(AddBindingMessageToAuthorizationEndpointRequest.class, "FAPI-CIBA-5.2.2-2");
+		}
 
 		modeSpecificAuthorizationEndpointRequest();
 	}
@@ -708,6 +727,8 @@ public abstract class AbstractFAPICIBAID1 extends AbstractTestModule {
 		callAndContinueOnFailure(ValidateAuthenticationRequestIdExpiresIn.class, Condition.ConditionResult.FAILURE,"CIBA-7.3");
 
 		callAndContinueOnFailure(ValidateAuthenticationRequestIdInterval.class, Condition.ConditionResult.FAILURE, "CIBA-7.3");
+
+		call(profileBehavior.validateBackchannelAuthenticationEndpointResponse());
 	}
 
 	protected void validateErrorFromBackchannelAuthorizationRequestResponse() {
@@ -725,21 +746,31 @@ public abstract class AbstractFAPICIBAID1 extends AbstractTestModule {
 	}
 
 	protected void performPostAuthorizationResponse() {
-
-		// Call token endpoint; 'ping' mode clients are allowed (but not required) to do this.
-		// As there's no way the user could have authenticated this request, we assume we will get a
-		// authorization_pending error back
-		eventLog.startBlock(currentClientString() + "Call token endpoint expecting pending");
-		callTokenEndpointForCibaGrant();
-		verifyTokenEndpointResponseIsPendingOrSlowDown();
-		eventLog.endBlock();
-
 		long delaySeconds = 5;
 		Integer interval = env.getInteger("backchannel_authentication_endpoint_response", "interval");
 		if (interval != null && interval > 5) {
 			// ignore intervals lower than 5; we don't want to fill the log or exhaust our retries too quickly
 			delaySeconds = interval;
 		}
+
+		if (profileBehavior.shouldCallTokenEndpointBeforePingNotification()) {
+			delaySeconds = callTokenEndpointBeforeAuthenticationAndReturnDelay(delaySeconds);
+		}
+
+		callAutomatedEndpoint();
+
+		waitForAuthenticationToComplete(delaySeconds);
+
+	}
+
+	protected long callTokenEndpointBeforeAuthenticationAndReturnDelay(long delaySeconds) {
+		// Call token endpoint; 'ping' mode clients are allowed (but not required) to do this.
+		// As there's no way the user could have authenticated this request, we assume we will get a
+		// authorization_pending error back.
+		eventLog.startBlock(currentClientString() + "Call token endpoint expecting pending");
+		callTokenEndpointForCibaGrant();
+		verifyTokenEndpointResponseIsPendingOrSlowDown();
+		eventLog.endBlock();
 
 		try {
 			Thread.sleep(delaySeconds * 1000);
@@ -767,10 +798,7 @@ public abstract class AbstractFAPICIBAID1 extends AbstractTestModule {
 			}
 		}
 
-		callAutomatedEndpoint();
-
-		waitForAuthenticationToComplete(delaySeconds);
-
+		return delaySeconds;
 	}
 
 	protected void performAuthorizationRequest() {
@@ -801,11 +829,26 @@ public abstract class AbstractFAPICIBAID1 extends AbstractTestModule {
 
 		performAuthorizationRequest();
 
+		if (handleAuthorizationEndpointErrorResponse()) {
+			eventLog.endBlock();
+			fireTestFinished();
+			return;
+		}
+
 		performValidateAuthorizationResponse();
+		performAdditionalAuthorizationResponseValidation();
 
 		eventLog.endBlock();
 
 		performPostAuthorizationResponse();
+	}
+
+	protected boolean handleAuthorizationEndpointErrorResponse() {
+		return false;
+	}
+
+	protected void performAdditionalAuthorizationResponseValidation() {
+		// No additional response validation by default.
 	}
 
 	protected void waitForPollingAuthenticationToComplete(long delaySeconds) {
@@ -953,6 +996,8 @@ public abstract class AbstractFAPICIBAID1 extends AbstractTestModule {
 
 		callAndStopOnFailure(ExtractAccessTokenFromTokenResponse.class);
 
+		call(profileBehavior.onSuccessfulTokenEndpointResponse());
+
 		callAndContinueOnFailure(ExtractExpiresInFromTokenEndpointResponse.class, Condition.ConditionResult.WARNING, "CIBA-10.1.1", "RFC6749-5.1");
 		skipIfMissing(new String[] { "expires_in" }, null, Condition.ConditionResult.INFO,
 			ValidateExpiresIn.class, Condition.ConditionResult.FAILURE, "RFC6749-5.1");
@@ -984,6 +1029,7 @@ public abstract class AbstractFAPICIBAID1 extends AbstractTestModule {
 		callAndContinueOnFailure(EnsureIdTokenContainsKid.class, Condition.ConditionResult.FAILURE, "OIDCC-10.1");
 
 		performProfileIdTokenValidation();
+		call(profileBehavior.validateTokenEndpointIdToken());
 
 		skipIfElementMissing("id_token", "jwe_header", Condition.ConditionResult.INFO,
 			FAPIValidateIdTokenEncryptionAlg.class, Condition.ConditionResult.FAILURE,"FAPI-RW-8.6.1-1");
@@ -1028,11 +1074,42 @@ public abstract class AbstractFAPICIBAID1 extends AbstractTestModule {
 	public Object handleHttp(String path, HttpServletRequest req, HttpServletResponse res, HttpSession session, JsonObject requestParts) {
 
 		if (path.equals("ciba-notification-endpoint")) {
+			if (profileBehavior.notificationEndpointRequiresMTLS()) {
+				getTestExecutionManager().runInBackground(() -> {
+					setStatus(Status.RUNNING);
+					callAndStopOnFailure(RejectNonMTLSCIBANotificationEndpoint.class, "BrazilCIBA-6.3.4");
+					return "done";
+				});
+				return new ResponseEntity<>("Use the mTLS notification endpoint: " + env.getString("notification_uri"),
+					HttpStatus.NOT_FOUND);
+			}
 			return handlePingCallback(requestParts);
 		} else {
 			return super.handleHttp(path, req, res, session, requestParts);
 		}
 
+	}
+
+	@Override
+	public Object handleHttpMtls(String path, HttpServletRequest req, HttpServletResponse res, HttpSession session,
+			JsonObject requestParts) {
+		if (path.equals("ciba-notification-endpoint") && profileBehavior.notificationEndpointRequiresMTLS()) {
+			if (!EnsureNotificationEndpointRequestHasClientCertificate.hasClientCertificate(requestParts)) {
+				// Reject before dispatch, including subclasses that supply their own ping response.
+				// Record the conformance failure on a worker that owns the test lock.
+				getTestExecutionManager().runInBackground(() -> {
+					setStatus(Status.RUNNING);
+					eventLog.startBlock(currentClientString() + "Verify notification callback");
+					env.putObject("notification_callback", requestParts);
+					callAndStopOnFailure(EnsureNotificationEndpointRequestHasClientCertificate.class,
+						"BrazilCIBA-6.3.4");
+					return "done";
+				});
+				return new ResponseEntity<>("A mutual TLS client certificate is required.", HttpStatus.UNAUTHORIZED);
+			}
+			return handlePingCallback(requestParts);
+		}
+		return super.handleHttpMtls(path, req, res, session, requestParts);
 	}
 
 	protected Object handlePingCallback(JsonObject requestParts) {
@@ -1077,6 +1154,8 @@ public abstract class AbstractFAPICIBAID1 extends AbstractTestModule {
 
 		updateResourceRequestAndCallProtectedResource(isSecondClient(), addTokenEndpointClientAuthentication);
 
+		pollResourceEndpoint();
+
 		call(profileBehavior.validateResourceEndpointResponseStatus());
 		call(exec().unmapKey("endpoint_response"));
 
@@ -1089,6 +1168,36 @@ public abstract class AbstractFAPICIBAID1 extends AbstractTestModule {
 		call(profileBehavior.validateResourceEndpointResponse());
 
 		eventLog.endBlock();
+	}
+
+	protected void pollResourceEndpoint() {
+		String consentId = profileBehavior.getResourceEndpointPollingConsentId();
+		if (consentId == null || !resourceEndpointRequestedConsents.add(consentId)) {
+			return;
+		}
+		if (env.getInteger("endpoint_response", "status") != 202) {
+			return;
+		}
+		Long pollingStarted = env.getLong("brazil_resources_polling_started");
+		if (pollingStarted == null) {
+			throw new TestFailureException(getId(), "Test setup error: the Resources API polling timer was not started " +
+				"when the CIBA access token was received.");
+		}
+		long deadline = pollingStarted + TimeUnit.MINUTES.toNanos(5);
+		int attempt = 0;
+		while (env.getInteger("endpoint_response", "status") == 202) {
+			callAndStopOnFailure(EnsureHttpResponseBodyIsEmpty.class);
+			callAndContinueOnFailure(CheckForDateHeaderInResourceResponse.class, Condition.ConditionResult.FAILURE, "FAPI-R-6.2.1-10");
+			call(profileBehavior.validateResourceEndpointResponseHeaders(isSecondClient()));
+			callAndStopOnFailure(createResourceEndpointPollingWait(deadline, attempt));
+			attempt++;
+			callAndStopOnFailure(CallProtectedResource.class, "FAPI-R-6.2.1-1", "FAPI-R-6.2.1-3");
+			updateResourceRequestAndCallProtectedResource(isSecondClient(), addTokenEndpointClientAuthentication);
+		}
+	}
+
+	protected WaitForBrazilResourcesResponse createResourceEndpointPollingWait(long deadline, int attempt) {
+		return new WaitForBrazilResourcesResponse(deadline, attempt);
 	}
 
 	protected void updateResourceRequestAndCallProtectedResource(boolean isSecondClient, Class<? extends ConditionSequence> addTokenEndpointClientAuthentication) {

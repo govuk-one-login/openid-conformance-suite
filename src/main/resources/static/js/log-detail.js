@@ -28,7 +28,7 @@
  */
 
 import { renderErrorIntoSlot } from "./log-detail-error-slot.js";
-import { scrollEntryIntoView } from "../components/cts-log-entry.js";
+import { scrollEntryIntoView, flashEntryArrival } from "../components/cts-log-entry.js";
 import { tryGetStorage } from "../components/guided-wizard.js";
 import { selectFindings } from "../components/log-findings.js";
 
@@ -250,7 +250,23 @@ function applyFindings() {
   const findings = selectFailures(latestTestInfo);
   /** @type {any} */
   const header = document.getElementById("logDetailHeader");
-  if (header) header.findings = findings;
+  if (header) {
+    header.findings = findings;
+    // #1915: same log-stream-wins contract as findings above, but the
+    // sticky bar's pill cluster needs a tally over the WHOLE stream
+    // (including SUCCESS/INFO entries, which selectFindings deliberately
+    // excludes), so this reads the viewer's own getter directly rather
+    // than routing through selectFailures. (The overflow menu's upload
+    // count used to be tallied the same way; #1884 replaced it with the
+    // live `/api/runner` uploadsRequired count — see applyUploadsRequired
+    // below — since outstanding placeholders is what the actionable CTA
+    // needs, not a historical tally.)
+    /** @type {any} */
+    const viewer = document.getElementById("logViewer");
+    if (viewer) {
+      header.resultCounts = viewer.resultCounts;
+    }
+  }
   /** @type {any} */
   const topFailureSummary = document.getElementById("ctsTopFailureSummary");
   if (topFailureSummary) {
@@ -301,6 +317,22 @@ function applyExposed(exposed) {
   /** @type {any} */
   const header = document.getElementById("logDetailHeader");
   if (header) header.exposed = exposed || null;
+}
+
+/**
+ * Push the runner-sourced outstanding-upload count to the header's dedicated
+ * reactive property (#1884). Mirrors applyExposed()'s KTD2 pattern exactly:
+ * `browser.uploadsRequired` is carried ONLY by the /api/runner poll, never by
+ * /api/info, so it lives on `header.uploadsRequired` — orthogonal to
+ * `header.testInfo` — and a falsy write resets it to 0 when the runner
+ * flushes the test (live-only).
+ *
+ * @param {number | null | undefined} count
+ */
+function applyUploadsRequired(count) {
+  /** @type {any} */
+  const header = document.getElementById("logDetailHeader");
+  if (header) header.uploadsRequired = count || 0;
 }
 
 /**
@@ -810,8 +842,10 @@ function startRunnerPolling(testInfo) {
           // Runner flushed the test from memory. Clear the exported-values grid
           // so a stale grid doesn't linger if /api/info is briefly still
           // non-terminal (live-only, KTD2). applyExposed(null) is idempotent,
-          // so an always-404 poll stays a no-op on the header.
+          // so an always-404 poll stays a no-op on the header. Same reasoning
+          // for the upload-required count (#1884).
           applyExposed(null);
+          applyUploadsRequired(0);
         } else {
           if (!response.ok) throw new Error(`HTTP ${response.status}`);
           const data = await response.json();
@@ -823,6 +857,9 @@ function startRunnerPolling(testInfo) {
           // — `header.exposed` is orthogonal to `header.testInfo`, so the
           // /api/info refresh above can't clobber the grid.
           applyExposed(data.exposed);
+          // Outstanding image-upload placeholders (#1884) — same orthogonal
+          // pattern, feeds the overflow-menu count and the hero CTA below.
+          applyUploadsRequired(data.browser && data.browser.uploadsRequired);
         }
       } catch (err) {
         console.warn("[log-detail] /api/runner failed:", err);
@@ -876,6 +913,150 @@ let lastRenderedBrowserJson;
 let lastRenderedBrowserSlot;
 
 /**
+ * Parse a URL into a POST-form-ready shape: the origin+pathname to submit to
+ * (the form `action`, no query string) and the query string's params as
+ * name/value pairs (the hidden `<input>`s the query string becomes). Mirrors
+ * legacy log-detail.html's `parseUrl()` — the backend's UrlWithMethod only
+ * carries `url`/`method`, so this parsing has to happen client-side.
+ * @param {string} urlString
+ * @returns {{baseUrl: string, params: Array<{name: string, value: string}>}}
+ */
+function parseUrlForForm(urlString) {
+  const url = new URL(urlString);
+  const baseUrl = url.origin + url.pathname;
+  const params = Array.from(url.searchParams.entries()).map(([name, value]) => ({ name, value }));
+  return { baseUrl, params };
+}
+
+/**
+ * Normalize a browser-URL list into `{url, method}` entries. Prefers the
+ * `-WithMethod` list (always populated 1:1 alongside its plain-string
+ * sibling by `BrowserControl.goToUrl()`); falls back to the plain string
+ * list as GET-only entries so an older/partial payload still renders.
+ * @param {Array<{url: string, method?: string}> | undefined} withMethodList
+ * @param {Array<string> | undefined} plainList
+ * @returns {Array<{url: string, method: string}>}
+ */
+function normalizeUrlEntries(withMethodList, plainList) {
+  if (Array.isArray(withMethodList) && withMethodList.length > 0) {
+    return withMethodList.map((entry) => ({
+      url: typeof entry === "string" ? entry : entry.url,
+      method: typeof entry === "string" ? "GET" : entry.method || "GET",
+    }));
+  }
+  return (Array.isArray(plainList) ? plainList : []).map((url) => ({ url, method: "GET" }));
+}
+
+/**
+ * Build one browser-URL row. GET entries show the bare URL (optionally with
+ * a QR code); POST entries show an HTTP-request preview and carry a hidden
+ * `<form method="POST">` (built from the URL's own query string, mirroring
+ * legacy's approach) that `handleVisitUrl` submits on click — scoped to this
+ * row's own form, not a global `document.querySelector`, so multiple pending
+ * POST rows can't cross-submit each other's form (a latent bug in the
+ * legacy implementation this port does not need to keep).
+ * @param {string} url - Full original URL (query string included) — also
+ *   what must be sent to the `/visit` endpoint verbatim (it matches by exact
+ *   string equality server-side).
+ * @param {string} method - "GET" or "POST".
+ * @param {{visited: boolean, showQr?: boolean}} opts
+ * @returns {HTMLElement}
+ */
+function buildUrlRow(url, method, { visited, showQr }) {
+  const row = document.createElement("div");
+  row.className = "v2-browser-row";
+  row.style.display = "flex";
+  row.style.flexDirection = "column";
+  row.style.gap = "var(--space-2)";
+
+  if (method === "POST") {
+    const { baseUrl, params } = parseUrlForForm(url);
+    const queryString = params
+      .map((p) => `${encodeURIComponent(p.name)}=${encodeURIComponent(p.value)}`)
+      .join("&");
+    const pre = document.createElement("pre");
+    pre.style.fontFamily = "var(--font-mono)";
+    pre.style.fontSize = "var(--fs-13)";
+    pre.style.wordBreak = "break-all";
+    pre.style.whiteSpace = "pre-wrap";
+    pre.style.background = "var(--bg-sunken)";
+    pre.style.border = "1px solid var(--border)";
+    pre.style.borderRadius = "var(--radius-1)";
+    pre.style.padding = "var(--space-3)";
+    pre.style.margin = "0";
+    pre.textContent = `POST ${baseUrl} HTTP 1.1\nContent-Type: application/x-www-form-urlencoded\n\n${queryString}`;
+    row.appendChild(pre);
+
+    if (!visited) {
+      const form = document.createElement("form");
+      form.className = "redirect";
+      form.method = "POST";
+      form.action = baseUrl;
+      form.target = "_blank";
+      form.hidden = true;
+      for (const { name, value } of params) {
+        const input = document.createElement("input");
+        input.type = "hidden";
+        input.name = name;
+        input.value = value;
+        form.appendChild(input);
+      }
+      row.appendChild(form);
+    }
+  } else {
+    const urlLabel = document.createElement("code");
+    urlLabel.textContent = url;
+    urlLabel.style.fontFamily = "var(--font-mono)";
+    urlLabel.style.fontSize = "var(--fs-13)";
+    urlLabel.style.wordBreak = "break-all";
+    row.appendChild(urlLabel);
+  }
+
+  const btn = document.createElement("cts-button");
+  btn.setAttribute("size", "sm");
+  if (visited) {
+    btn.setAttribute("variant", "secondary");
+    btn.setAttribute("icon", "check");
+    btn.setAttribute("label", "Visited");
+    btn.setAttribute("disabled", "");
+  } else {
+    btn.classList.add("visitUrlBtn");
+    btn.setAttribute("variant", "primary");
+    btn.setAttribute("icon", "external-link");
+    btn.setAttribute("label", "Visit URL");
+    btn.dataset.url = url;
+    btn.dataset.method = method;
+    btn.addEventListener("cts-click", handleVisitUrl);
+  }
+  row.appendChild(btn);
+
+  // QR only makes sense for a GET a wallet can scan and act on directly —
+  // matches legacy, which never offered a QR code for a POST row.
+  if (!visited && method !== "POST" && showQr) {
+    const qrHost = document.createElement("div");
+    qrHost.className = "qr";
+    qrHost.dataset.url = url;
+    qrHost.style.padding = "var(--space-2)";
+    qrHost.style.background = "white";
+    qrHost.style.display = "inline-block";
+    row.appendChild(qrHost);
+    // QRCode is loaded as a global by /vendor/qrcode/js/qrcode.min.js.
+    // The library mutates the host in-place; safe to call after append.
+    if (typeof window.QRCode === "function") {
+      // eslint-disable-next-line no-new
+      new window.QRCode(qrHost, {
+        text: url,
+        // eslint-disable-next-line no-undef
+        correctLevel: window.QRCode.CorrectLevel.L,
+        version: 20,
+      });
+    }
+  }
+
+  return row;
+}
+
+/**
  * Render the running-test browser-URL prompt into the browser slot.
  * Near-verbatim port of log-detail.html's BROWSER template + handlers,
  * but assembled with DOM methods instead of Underscore string templates.
@@ -904,71 +1085,80 @@ function renderBrowserSlot(browser) {
   lastRenderedBrowserSlot = slot;
   clearSlot(slot);
   if (!browser) return;
-  const hasUrls = Array.isArray(browser.urls) && browser.urls.length > 0;
+  const urlEntries = normalizeUrlEntries(browser.urlsWithMethod, browser.urls).filter((e) => e.url);
+  const visitedEntries = normalizeUrlEntries(browser.visitedUrlsWithMethod, browser.visited).filter(
+    (e) => e.url,
+  );
+  const hasUrls = urlEntries.length > 0;
+  const hasVisited = visitedEntries.length > 0;
   const hasApiRequests =
     Array.isArray(browser.browserApiRequests) && browser.browserApiRequests.length > 0;
   const hasUriInputs =
     Array.isArray(browser.uriInputRequests) && browser.uriInputRequests.length > 0;
-  if (!hasUrls && !hasApiRequests && !hasUriInputs) return;
+  // #1884 — must be included in the early-return guard below, or a test that
+  // needs ONLY an image upload (no pending URLs/API requests/URI inputs)
+  // renders nothing at all, the same bug class #1869 hit for visited-only
+  // payloads.
+  const uploadsRequired = Number(browser.uploadsRequired) || 0;
+  const hasUpload = uploadsRequired > 0;
+  if (!hasUrls && !hasVisited && !hasApiRequests && !hasUriInputs && !hasUpload) return;
 
   const wrapper = document.createElement("div");
   wrapper.className = "v2-browser-wrapper";
+  wrapper.style.display = "flex";
+  wrapper.style.flexDirection = "column";
+  wrapper.style.gap = "var(--space-3)";
 
   if (hasUrls) {
     const heading = document.createElement("p");
+    heading.style.margin = "0";
     heading.textContent = "Visit one of the following URLs to interact with the test:";
     wrapper.appendChild(heading);
+
+    for (const { url, method } of urlEntries) {
+      wrapper.appendChild(
+        buildUrlRow(url, method, { visited: false, showQr: browser.show_qr_code }),
+      );
+    }
   }
 
-  for (const entry of hasUrls ? browser.urls : []) {
-    const url = typeof entry === "string" ? entry : entry.url;
-    const method = typeof entry === "string" ? "GET" : entry.method || "GET";
-    if (!url) continue;
+  if (hasVisited) {
+    const visitedHeading = document.createElement("p");
+    visitedHeading.style.margin = "0";
+    visitedHeading.textContent = "Visited:";
+    wrapper.appendChild(visitedHeading);
 
+    for (const { url, method } of visitedEntries) {
+      wrapper.appendChild(buildUrlRow(url, method, { visited: true }));
+    }
+  }
+
+  // #1884 — an actionable "upload an image" prompt, mirroring the URL-visit
+  // rows above. Previously the only cues were a buried, uncounted overflow-menu
+  // item and a per-log-entry link (#1868) the user had to already be scrolling
+  // the log stream to see; neither is visible in "the top portion of the page"
+  // the reporter is looking at. Icon/label match cts-log-entry.js's
+  // _renderUploadCta() so the two surfaces read as the same affordance.
+  if (hasUpload) {
     const row = document.createElement("div");
     row.className = "v2-browser-row";
     row.style.display = "flex";
     row.style.flexDirection = "column";
     row.style.gap = "var(--space-2)";
-    row.style.marginBottom = "var(--space-3)";
 
-    const urlLabel = document.createElement("code");
-    urlLabel.textContent = url;
-    urlLabel.style.fontFamily = "var(--font-mono)";
-    urlLabel.style.fontSize = "var(--fs-13)";
-    urlLabel.style.wordBreak = "break-all";
-    row.appendChild(urlLabel);
+    const text = document.createElement("p");
+    text.style.margin = "0";
+    text.textContent =
+      uploadsRequired === 1
+        ? "1 image needs to be uploaded to continue the test:"
+        : `${uploadsRequired} images need to be uploaded to continue the test:`;
+    row.appendChild(text);
 
-    const visitBtn = document.createElement("cts-button");
-    visitBtn.setAttribute("variant", "primary");
-    visitBtn.setAttribute("size", "sm");
-    visitBtn.setAttribute("icon", "external-link");
-    visitBtn.setAttribute("label", "Visit URL");
-    visitBtn.dataset.url = url;
-    visitBtn.dataset.method = method;
-    visitBtn.addEventListener("cts-click", handleVisitUrl);
-    row.appendChild(visitBtn);
-
-    if (browser.show_qr_code) {
-      const qrHost = document.createElement("div");
-      qrHost.className = "qr";
-      qrHost.dataset.url = url;
-      qrHost.style.padding = "var(--space-2)";
-      qrHost.style.background = "white";
-      qrHost.style.display = "inline-block";
-      row.appendChild(qrHost);
-      // QRCode is loaded as a global by /vendor/qrcode/js/qrcode.min.js.
-      // The library mutates the host in-place; safe to call after append.
-      if (typeof window.QRCode === "function") {
-        // eslint-disable-next-line no-new
-        new window.QRCode(qrHost, {
-          text: url,
-          // eslint-disable-next-line no-undef
-          correctLevel: window.QRCode.CorrectLevel.L,
-          version: 20,
-        });
-      }
-    }
+    const uploadBtn = document.createElement("cts-link-button");
+    uploadBtn.setAttribute("href", "/upload.html?log=" + encodeURIComponent(testId));
+    uploadBtn.setAttribute("icon", "camera");
+    uploadBtn.setAttribute("label", uploadsRequired === 1 ? "Upload image" : "Upload images");
+    row.appendChild(uploadBtn);
 
     wrapper.appendChild(row);
   }
@@ -990,7 +1180,6 @@ function renderBrowserSlot(browser) {
       row.style.display = "flex";
       row.style.flexDirection = "column";
       row.style.gap = "var(--space-2)";
-      row.style.marginBottom = "var(--space-3)";
 
       const apiBtn = document.createElement("cts-button");
       apiBtn.classList.add("visitBrowserApiBtn");
@@ -1028,7 +1217,6 @@ function renderBrowserSlot(browser) {
       row.style.display = "flex";
       row.style.flexDirection = "column";
       row.style.gap = "var(--space-2)";
-      row.style.marginBottom = "var(--space-3)";
 
       if (uriReq.description) {
         const desc = document.createElement("p");
@@ -1281,10 +1469,21 @@ async function handleVisitBrowserApi(evt) {
 
 async function handleVisitUrl(evt) {
   const host = evt.currentTarget;
+  // Always the full original URL (query string included) — the /visit
+  // endpoint below matches it by exact string equality server-side, so this
+  // must never be a query-stripped or form-action URL.
   const url = host.dataset.url;
   if (!url) return;
   showBusy(`Opening: ${url}`);
-  const win = window.open(url, "_blank");
+  let win = null;
+  if (host.dataset.method === "POST") {
+    // Scoped to this row's own form — never a global lookup — so multiple
+    // pending POST rows can't submit each other's form.
+    const form = host.closest(".v2-browser-row")?.querySelector("form.redirect");
+    form?.requestSubmit();
+  } else {
+    win = window.open(url, "_blank");
+  }
   if (win) win.focus();
   try {
     const response = await fetch(
@@ -1563,8 +1762,56 @@ function handleScrollToEntry(evt) {
   // collapsed-ancestor reveal step. scrollEntryIntoView handles the wide
   // layout where the host is display:contents (boxless — a bare
   // scrollIntoView would silently no-op) by scrolling the painted
-  // .logItem row instead.
-  scrollEntryIntoView(target, { behavior: "smooth", block: "start" });
+  // .logItem row instead. block: "center" (not "start") keeps preceding
+  // log context visible above the target row instead of pinning it to the
+  // very top of the viewport.
+  scrollEntryIntoView(target, { behavior: "smooth", block: "center" });
+  flashArrivalWhenScrollSettles(target);
+}
+
+/**
+ * Cancels the most recently scheduled flashArrivalWhenScrollSettles() wait,
+ * if any is still pending. Only one jump's landing can be "current" at a
+ * time — without this, clicking a second failure row before the first
+ * jump's scroll settles would leave the first wait armed too, and a single
+ * scrollend (the browser coalesces the redirected scroll into one motion)
+ * would flash both the abandoned first target and the real second one.
+ * @type {(() => void) | null}
+ */
+let cancelPendingArrivalFlash = null;
+
+/**
+ * Flash the landing row once the smooth scroll started by
+ * scrollEntryIntoView has settled — firing mid-scroll would read as noise
+ * rather than "you've arrived" (same post-settle timing schedule-test.html
+ * uses for its own cts-flash-highlight arrival cue). `scrollend` is the
+ * settle signal; the timeout is a safety net for browsers that never fire
+ * it, or when the target was already on screen and nothing scrolled.
+ *
+ * @param {Element} target - The `cts-log-entry` host to flash.
+ * @returns {void}
+ */
+function flashArrivalWhenScrollSettles(target) {
+  if (cancelPendingArrivalFlash) cancelPendingArrivalFlash();
+
+  let settled = false;
+  function finish() {
+    if (settled) return;
+    settled = true;
+    window.removeEventListener("scrollend", finish);
+    clearTimeout(timeoutId);
+    cancelPendingArrivalFlash = null;
+    flashEntryArrival(target);
+  }
+  function cancel() {
+    if (settled) return;
+    settled = true;
+    window.removeEventListener("scrollend", finish);
+    clearTimeout(timeoutId);
+  }
+  window.addEventListener("scrollend", finish, { once: true });
+  const timeoutId = setTimeout(finish, 1000);
+  cancelPendingArrivalFlash = cancel;
 }
 
 /**
@@ -1670,8 +1917,7 @@ function setupTocCollapse() {
    */
   let inertTimer = 0;
 
-  const prefersReducedMotion = () =>
-    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const prefersReducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
   /**
    * Sync the toggle's accessible label, `aria-expanded` (forwarded by
@@ -1791,7 +2037,7 @@ function handleKeydown(event) {
     // "Repeat Test" was removed once the status bar took over the affordance.
     // Target `data-action="repeat-test"`, NOT `status-bar-primary`: since
     // #1903 the live bars carry Repeat as a secondary action, and on the
-    // needs-start / running bars the primary slot is Start Test / Stop —
+    // needs-start / waiting / running bars the primary slot is Start Test / Stop —
     // so keying on the primary testid would fire the wrong action there.
     const inner = document.querySelector(
       'cts-log-detail-header [data-action="repeat-test"] button',

@@ -7,10 +7,23 @@ import net.openid.conformance.condition.client.CheckDiscEndpointTokenEndpointAut
 import net.openid.conformance.condition.client.EnsureContentTypeApplicationJwt;
 import net.openid.conformance.condition.client.EnsureContentTypeJson;
 import net.openid.conformance.condition.client.EnsureHttpStatusCodeIs200;
+import net.openid.conformance.condition.client.EnsureMdocAgeInYearsConsistentWithBirthDate;
+import net.openid.conformance.condition.client.EnsureMdocAgeOverElementsConsistentWithBirthDate;
+import net.openid.conformance.condition.client.EnsureMdocMdlElementValuesAreValid;
 import net.openid.conformance.condition.client.EnsureMdocMdlMandatoryDataElementsPresent;
+import net.openid.conformance.condition.client.EnsureIssuedMdocMdlElementsAreDefined;
+import net.openid.conformance.condition.client.EnsureIssuedMdocPhotoIdElementsAreDefined;
+import net.openid.conformance.condition.client.EnsureIssuedMdocPidElementsAreDefined;
+import net.openid.conformance.condition.client.EnsureMdocPhotoIdConditionalDataElementsPresent;
+import net.openid.conformance.condition.client.EnsureMdocPhotoIdElementValuesAreValid;
+import net.openid.conformance.condition.client.EnsureMdocPhotoIdMandatoryDataElementsPresent;
+import net.openid.conformance.condition.client.EnsureMdocPhotoIdRecommendedDataElementsPresent;
+import net.openid.conformance.condition.client.EnsureMdocPidElementValuesAreValid;
+import net.openid.conformance.condition.client.EnsureMdocPidMandatoryDataElementsPresent;
 import net.openid.conformance.condition.client.EnsureSdJwtVcVctMatchesCredentialConfiguration;
 import net.openid.conformance.condition.client.ParseCredentialAsSdJwt;
 import net.openid.conformance.condition.client.ParseMdocCredentialFromVCIIssuance;
+import net.openid.conformance.condition.client.ValidateMdocMsoValidityInfoTimestamps;
 import net.openid.conformance.condition.client.SetProtectedResourceUrlToSingleResourceEndpoint;
 import net.openid.conformance.condition.client.ValidateCredentialIsUnpaddedBase64Url;
 import net.openid.conformance.openid.federation.CallCredentialIssuerNonceEndpoint;
@@ -18,6 +31,7 @@ import net.openid.conformance.sequence.AbstractConditionSequence;
 import net.openid.conformance.sequence.ConditionSequence;
 import net.openid.conformance.sequence.client.CreateVCICredentialRequestSteps;
 import net.openid.conformance.sequence.client.GenerateVCIKeyAttestationAndProofSteps;
+import net.openid.conformance.sequence.client.SetupVicalFromConfiguration;
 import net.openid.conformance.sequence.client.ValidateMdocCredential;
 import net.openid.conformance.sequence.client.ValidateSdJwtVcCredentialClaims;
 import net.openid.conformance.sequence.client.ValidateVCINonceEndpointResponse;
@@ -26,6 +40,7 @@ import net.openid.conformance.testmodule.IterateEnvironmentArray;
 import net.openid.conformance.variant.AuthorizationRequestType;
 import net.openid.conformance.variant.ClientAuthType;
 import net.openid.conformance.variant.FAPI2AuthRequestMethod;
+import net.openid.conformance.variant.GrantManagement;
 import net.openid.conformance.variant.VCI1FinalCredentialFormat;
 import net.openid.conformance.variant.VCICredentialEncryption;
 import net.openid.conformance.vci10issuer.condition.CheckCacheControlHeaderContainsNoStore;
@@ -121,6 +136,8 @@ public class VCIProfileBehavior extends FAPI2ProfileBehavior {
 		module.profileRequiresMtlsEverywhere = false;
 		// VCI never uses client credentials grant
 		module.clientCredentialsGrant = false;
+		// this override does not call super, so the flag the base sets from the variant is set here too
+		module.isGrantManagement = module.getVariant(GrantManagement.class) == GrantManagement.ENABLED;
 
 		credentialFormat = module.getVariant(VCI1FinalCredentialFormat.class);
 	}
@@ -137,6 +154,13 @@ public class VCIProfileBehavior extends FAPI2ProfileBehavior {
 					"OID4VCI-1FINAL-12.2.3", "RFC8414-3.1");
 				callAndStopOnFailure(VCISelectOAuthorizationServer.class, ConditionResult.FAILURE,
 					"OID4VCI-1FINAL-12.2.3");
+				if (credentialFormat == VCI1FinalCredentialFormat.MDOC) {
+					// register and validate the optionally configured VICAL used by the mdoc
+					// issuer trust checks in ValidateMdocCredential; done once at configure
+					// time (this behavior serves the FAPI2SP modules too, so this single spot
+					// covers every VCI issuer test family)
+					call(sequence(SetupVicalFromConfiguration.class));
+				}
 			}
 		};
 	}
@@ -406,11 +430,37 @@ public class VCIProfileBehavior extends FAPI2ProfileBehavior {
 
 				String format = module.getEnv().getString("vci_credential_configuration", "format");
 				if ("mso_mdoc".equals(format)) {
-					// The check only applies to mDL credentials (it no-ops for other docTypes), and
-					// ISO/IEC 18013-5 defines those mandatory data elements regardless of profile,
-					// so missing elements are always a failure.
+					// Each docType specific check no-ops for other docTypes. The defining
+					// specification makes its mandatory data elements mandatory regardless of
+					// profile, so missing elements are always a failure.
+					callAndContinueOnFailure(ValidateMdocMsoValidityInfoTimestamps.class,
+						ConditionResult.FAILURE, "ISO18013-5-12.3.4", "ISO23220-4-A.1.2.4.2");
 					callAndContinueOnFailure(EnsureMdocMdlMandatoryDataElementsPresent.class,
 						ConditionResult.FAILURE, "ISO18013-5-7.2.1");
+					callAndContinueOnFailure(EnsureIssuedMdocMdlElementsAreDefined.class,
+						ConditionResult.WARNING, "ISO18013-5-13.4.1");
+					callAndContinueOnFailure(EnsureMdocMdlElementValuesAreValid.class,
+						ConditionResult.FAILURE, "ISO18013-5-13.4.2");
+					callAndContinueOnFailure(EnsureMdocPhotoIdMandatoryDataElementsPresent.class,
+						ConditionResult.FAILURE, "ISO23220-4-C");
+					callAndContinueOnFailure(EnsureMdocPhotoIdRecommendedDataElementsPresent.class,
+						ConditionResult.WARNING, "ISO23220-4-C");
+					callAndContinueOnFailure(EnsureMdocPhotoIdConditionalDataElementsPresent.class,
+						ConditionResult.FAILURE, "ISO23220-4-C");
+					callAndContinueOnFailure(EnsureIssuedMdocPhotoIdElementsAreDefined.class,
+						ConditionResult.WARNING, "ISO23220-4-C");
+					callAndContinueOnFailure(EnsureMdocPhotoIdElementValuesAreValid.class,
+						ConditionResult.FAILURE, "ISO23220-4-C");
+					callAndContinueOnFailure(EnsureMdocPidMandatoryDataElementsPresent.class,
+						ConditionResult.FAILURE, "PIDRULEBOOK-2.2", "PIDRULEBOOK-2.4");
+					callAndContinueOnFailure(EnsureIssuedMdocPidElementsAreDefined.class,
+						ConditionResult.WARNING, "PIDRULEBOOK-3.1.2");
+					callAndContinueOnFailure(EnsureMdocPidElementValuesAreValid.class,
+						ConditionResult.FAILURE, "PIDRULEBOOK-3.1.2");
+					callAndContinueOnFailure(EnsureMdocAgeOverElementsConsistentWithBirthDate.class,
+						ConditionResult.FAILURE, "ISO18013-5-13.4.6", "ISO23220-2-6.3.2.2");
+					callAndContinueOnFailure(EnsureMdocAgeInYearsConsistentWithBirthDate.class,
+						ConditionResult.WARNING, "ISO18013-5-13.4.6", "ISO23220-2-6.3.2.2");
 				}
 			}
 		};

@@ -24,6 +24,11 @@ import "../../../src/main/resources/static/components/cts-plan-actions.js";
 
 export default {
   title: "Pages/PlanDetail",
+  parameters: {
+    // Page-level story: opt in to Chromatic snapshots. Component stories are
+    // excluded by default in frontend/.storybook/preview.js.
+    chromatic: { disableSnapshot: false },
+  },
 };
 
 // Copied from plan-detail.html's inline <style> — keep in sync with the
@@ -64,8 +69,8 @@ const PLAN_WITH_MODULE_STATUS = {
   modules: MOCK_MODULES_WITH_STATUS,
 };
 
-// The page's /api/info fan-out marks each module `_statusResolved` once its
-// status settles; the static story mirrors that resolved state so the segment
+// The page marks each module `_statusResolved` as it reads the plan response;
+// the static story mirrors that resolved state so the segment
 // bar colours rather than pulsing. Same order as MOCK_MODULES_WITH_STATUS, so a
 // segment index maps to the same module row.
 const MODULES_RESOLVED = MOCK_MODULES_WITH_STATUS.map((m) => ({ ...m, _statusResolved: true }));

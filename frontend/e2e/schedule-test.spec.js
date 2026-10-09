@@ -1,7 +1,12 @@
 import { test, expect } from "@playwright/test";
-import { setupCommonRoutes, setupFailFast, expectNoUnmockedCalls } from "./helpers/routes.js";
+import {
+  setupCommonRoutes,
+  setupFailFast,
+  expectNoUnmockedCalls,
+  setupScheduleTestRoutes,
+} from "./helpers/routes.js";
 import { selectPlanViaSearch, selectedPlanRow } from "./helpers/pick-plan.js";
-import { MOCK_PLANS, MOCK_PLAN_NO_VARIANTS } from "./fixtures/mock-plans.js";
+import { MOCK_PLANS, MOCK_PLAN_NO_VARIANTS, MOCK_GUIDED_PLANS } from "./fixtures/mock-plans.js";
 
 /** All available plans including the no-variants plan */
 const ALL_PLANS = [...MOCK_PLANS, MOCK_PLAN_NO_VARIANTS];
@@ -234,9 +239,14 @@ test.describe("schedule-test.html — Test Plan Scheduling", () => {
     const variantSelectors = page.locator("#variantSelectors");
     await expect(variantSelectors).toBeVisible();
 
-    // Should have 3 variant dropdowns (client_auth_type, response_type, server_metadata)
+    // Should have 3 variant dropdowns, rendered in the API's payload order
+    // (sortOrder-ranked names first, then alphabetical — the page no longer
+    // sorts client-side).
     const selects = variantSelectors.locator("select.variant-selector");
     await expect(selects).toHaveCount(3);
+    await expect(selects.nth(0)).toHaveAttribute("data-variant-parameter", "server_metadata");
+    await expect(selects.nth(1)).toHaveAttribute("data-variant-parameter", "response_type");
+    await expect(selects.nth(2)).toHaveAttribute("data-variant-parameter", "client_auth_type");
 
     // Each dropdown has the correct options from the fixture's variantValues
     const authSelect = page.locator("#vp_client_auth_type");
@@ -253,6 +263,65 @@ test.describe("schedule-test.html — Test Plan Scheduling", () => {
     const metadataSelect = page.locator("#vp_server_metadata");
     await expect(metadataSelect).toBeVisible();
     await expect(metadataSelect.locator("option")).toHaveCount(3); // "--- Select ---" + 2 values
+  });
+
+  test("notApplicableWhen hides excluded options and preselects a sole survivor", async ({
+    page,
+  }) => {
+    await setupFailFast(page);
+
+    // The message signing plan (which carries the notApplicableWhen rules)
+    // lives in the guided fixture list, so serve a catalog including it.
+    await page.route("**/api/plan/available", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify([...ALL_PLANS, ...MOCK_GUIDED_PLANS]),
+      }),
+    );
+
+    await page.route("**/api/lastconfig", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({}),
+      }),
+    );
+
+    await setupCommonRoutes(page);
+
+    await page.goto("/schedule-test.html");
+
+    // The message signing fixture plan carries notApplicableWhen rules keyed
+    // on fapi_profile, mirroring the AU-CDR @VariantNotApplicableWhen rules.
+    await selectPlanViaSearch(page, "fapi2-message-signing-final-test-plan");
+
+    const authSelect = page.locator("#vp_client_auth_type");
+    const responseSelect = page.locator("#vp_fapi_response_mode");
+    const profileSelect = page.locator("#vp_fapi_profile");
+    await expect(profileSelect).toBeVisible();
+
+    // Before a profile is picked, everything is selectable.
+    await expect(authSelect.locator('option[value="mtls"]')).toBeEnabled();
+    await expect(responseSelect.locator('option[value="plain_response"]')).toBeEnabled();
+
+    // Picking AU-CDR hides the excluded values and, as only one value
+    // remains in each dependent select, preselects the survivors.
+    await profileSelect.selectOption("consumerdataright_au");
+    await expect(authSelect.locator('option[value="mtls"]')).toBeDisabled();
+    await expect(responseSelect.locator('option[value="plain_response"]')).toBeDisabled();
+    await expect(authSelect).toHaveValue("private_key_jwt");
+    await expect(responseSelect).toHaveValue("jarm");
+    await expect(page.locator("#vp_sender_constrain")).toHaveValue("mtls");
+    await expect(page.locator("#vp_fapi_request_method")).toHaveValue("signed_non_repudiation");
+
+    // Switching back to plain_fapi re-enables the hidden values; the
+    // preselected survivors stay selected (they remain valid choices).
+    await profileSelect.selectOption("plain_fapi");
+    await expect(authSelect.locator('option[value="mtls"]')).toBeEnabled();
+    await expect(responseSelect.locator('option[value="plain_response"]')).toBeEnabled();
+    await expect(authSelect).toHaveValue("private_key_jwt");
+    await expect(responseSelect).toHaveValue("jarm");
   });
 
   test("submitting with variants includes variant JSON in POST URL (R6)", async ({ page }) => {
@@ -372,6 +441,20 @@ test.describe("schedule-test.html — Test Plan Scheduling", () => {
 
     // Variant selectors should be hidden (display: none)
     await expect(page.locator("#variantSelectors")).toBeHidden();
+  });
+
+  test("logged-in user name is only shown for Brazil CIBA", async ({ page }) => {
+    await setupScheduleTestRoutes(page, { plans: MOCK_GUIDED_PLANS });
+    await page.goto("/schedule-test.html");
+    await selectPlanViaSearch(page, "fapi-ciba-id1-test-plan");
+    await page.locator("#vp_client_registration").selectOption("static_client");
+    await page.locator("#vp_ciba_mode").selectOption("ping");
+    await page.locator("#vp_client_auth_type").selectOption("private_key_jwt");
+    await page.locator("#vp_fapi_ciba_profile").selectOption("openbanking_brazil");
+    const field = page.locator('#configForm cts-form-field[name="resource.brazilLoggedUserName"]');
+    await expect(field).toBeVisible();
+    await page.locator("#vp_fapi_ciba_profile").selectOption("connectid_au");
+    await expect(field).toBeHidden();
   });
 
   test("ConnectID shows profile-specific login hint fields", async ({ page }) => {
@@ -1256,6 +1339,95 @@ test.describe("schedule-test.html — Test Plan Scheduling", () => {
     // is shown. The button is a cts-button — target the inner native button
     // for :disabled, matching the existing test patterns above.
     await expect(page.locator("#createPlanBtn button")).toBeEnabled({ timeout: 5000 });
+  });
+
+  // --- conditional variant exclusions (@VariantNotApplicableWhen) ---
+
+  test("a variant left with a single applicable value is auto-selected and marked read-only", async ({
+    page,
+  }) => {
+    await setupFailFast(page);
+
+    // MOCK_GUIDED_PLANS carries the FAPI2 plan whose grant_management variant declares
+    // notApplicableWhen against fapi_profile, mirroring the real @VariantNotApplicableWhen pair.
+    await page.route("**/api/plan/available", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(MOCK_GUIDED_PLANS),
+      }),
+    );
+
+    await page.route("**/api/lastconfig", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({}),
+      }),
+    );
+
+    await setupCommonRoutes(page);
+    await page.goto("/schedule-test.html");
+
+    await selectPlanViaSearch(page, "fapi2-message-signing-final-test-plan");
+
+    const grantManagement = page.locator("#vp_grant_management");
+
+    // Generic FAPI keeps grant management a real opt-in, so the row is shown with both values.
+    await page.locator("#vp_fapi_profile").selectOption("plain_fapi");
+    await expect(grantManagement).toBeVisible();
+
+    // Chile forces grant management on: "disabled" is excluded, leaving one value. There is no choice
+    // left to make, so the value is applied for the user and the control is marked aria-disabled - but
+    // it stays on screen and in the tab order, since the manual form has no review step that would
+    // otherwise show it, and a native `disabled` select is unreachable by keyboard/screen reader.
+    await page.locator("#vp_fapi_profile").selectOption("openbanking_chile");
+    await expect(grantManagement).toBeVisible();
+    await expect(grantManagement).toHaveAttribute("aria-disabled", "true");
+    // aria-disabled, NOT the native `disabled` attribute — that is what keeps it in the tab order.
+    // (Playwright's toBeEnabled() honours aria-disabled, so assert on the property itself.)
+    expect(
+      await grantManagement.evaluate((el) => /** @type {HTMLSelectElement} */ (el).disabled),
+    ).toBe(false);
+    await expect(grantManagement).toHaveValue("enabled");
+
+    // The reason is given in a hint the control points at, not a title tooltip.
+    const forcedHint = page.locator("#vp_grant_management_forced_hint");
+    await expect(forcedHint).toBeVisible();
+    await expect(grantManagement).toHaveAttribute(
+      "aria-describedby",
+      "vp_grant_management_forced_hint",
+    );
+    await expect(grantManagement).not.toHaveAttribute("title", /./);
+
+    // It is reachable with the keyboard, and the forced value is held in place if something does
+    // manage to change it.
+    await grantManagement.focus();
+    await expect(grantManagement).toBeFocused();
+    await grantManagement.evaluate((el) => {
+      const select = /** @type {HTMLSelectElement} */ (el);
+      select.value = "disabled";
+      select.dispatchEvent(new Event("change"));
+    });
+    await expect(grantManagement).toHaveValue("enabled");
+
+    // KSA is the mirror image: "enabled" is excluded, so the forced value is "disabled" instead.
+    await page.locator("#vp_fapi_profile").selectOption("ksa");
+    await expect(grantManagement).toBeVisible();
+    await expect(grantManagement).toHaveAttribute("aria-disabled", "true");
+    await expect(grantManagement).toHaveValue("disabled");
+
+    // Back to generic FAPI: the control is a real choice again, with both values selectable and no
+    // forced-value marking left behind.
+    await page.locator("#vp_fapi_profile").selectOption("plain_fapi");
+    await expect(grantManagement).toBeVisible();
+    await expect(grantManagement).toBeEnabled();
+    await expect(grantManagement).not.toHaveAttribute("aria-disabled", /./);
+    expect(
+      await grantManagement.evaluate((el) => /** @type {HTMLSelectElement} */ (el).disabled),
+    ).toBe(false);
+    await expect(page.locator("#vp_grant_management_forced_hint")).toHaveCount(0);
+    await expect(grantManagement.locator("option:not([disabled])")).toHaveCount(3);
   });
 
   test("click on a plan row smooth-scrolls #selectionFlash into view AND focuses the first variant select", async ({

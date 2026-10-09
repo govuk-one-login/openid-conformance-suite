@@ -245,6 +245,80 @@ test.describe("log-detail.html — new Lit-triad page", () => {
     await expect(page.locator('cts-badge[label="FINISHED"]')).toBeVisible();
   });
 
+  test("#1915 — sticky bar's result pills count the live /api/log stream, not the never-served testInfo.results", async ({
+    page,
+  }) => {
+    // MOCK_LOG_ENTRIES: 3 SUCCESS (entry-1, entry-4, entry-7), 1 WARNING
+    // (entry-6), plus two startBlock rows and one http-only row that carry
+    // no `result` at all — those must not inflate any bucket. MOCK_TEST_STATUS
+    // carries no `results` field (the real /api/info shape), so a pass here
+    // is only possible via cts-log-viewer's resultCounts, not the dead field.
+    await setupFailFast(page);
+    await setupV2Routes(page, {
+      testInfo: MOCK_TEST_STATUS,
+      logEntries: MOCK_LOG_ENTRIES,
+    });
+    await setupCommonRoutes(page);
+
+    await page.goto(`/log-detail.html?log=${encodeURIComponent(MOCK_TEST_STATUS.testId)}`);
+
+    const pills = page.locator('[data-testid="status-bar-pills"]');
+    await expect(pills.locator('[data-testid="status-bar-pill-success"]')).toHaveAttribute(
+      "label",
+      "✓ 3",
+    );
+    await expect(pills.locator('[data-testid="status-bar-pill-warning"]')).toHaveAttribute(
+      "label",
+      "⚠ 1",
+    );
+    // Zero-count types render no pill at all (_renderResultPills filters them).
+    await expect(pills.locator('[data-testid="status-bar-pill-failure"]')).toHaveCount(0);
+    await expect(pills.locator('[data-testid="status-bar-pill-review"]')).toHaveCount(0);
+    await expect(pills.locator('[data-testid="status-bar-pill-info"]')).toHaveCount(0);
+  });
+
+  test("#1884 — overflow menu's upload count tracks the live /api/runner uploadsRequired, not a log-stream tally", async ({
+    page,
+  }) => {
+    // #1915 originally fixed this count by tallying entries with an `upload`
+    // id across the whole /api/log stream. #1884 replaced that with a live
+    // count of outstanding placeholders from /api/runner's
+    // browser.uploadsRequired (TestRunner.java, ImageService.getRemaining
+    // Placeholders): the overflow item is an actionable "do this now" CTA,
+    // so it should reflect what's still outstanding, not a historical tally
+    // that never clears once a test finishes. A WAITING test is required
+    // here — startRunnerPolling() no-ops for an already-terminal test, so
+    // the poll (and this count) never fires for a FINISHED test.
+    const testId = "test-upload-count-001";
+    const waitingInfo = {
+      ...MOCK_TEST_STATUS,
+      _id: testId,
+      testId,
+      status: "WAITING",
+      result: null,
+    };
+    await setupFailFast(page);
+    await setupV2Routes(page, {
+      testInfo: waitingInfo,
+      logEntries: MOCK_LOG_ENTRIES,
+    });
+    await page.route(`**/api/runner/${testId}`, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ status: "WAITING", browser: { uploadsRequired: 2 } }),
+      }),
+    );
+    await setupCommonRoutes(page);
+
+    await page.goto(`/log-detail.html?log=${encodeURIComponent(testId)}`);
+
+    await page.locator('[data-testid="overflow-trigger"]').click();
+    await expect(page.locator('button[data-action-id="upload-images"]')).toHaveText(
+      "Upload Images (2)",
+    );
+  });
+
   test("log entry More panel renders schema_link and JWT with rich affordances; img renders once", async ({
     page,
   }) => {
@@ -282,6 +356,8 @@ test.describe("log-detail.html — new Lit-triad page", () => {
     // the row is ever expanded.
     await expect(entry.locator("img.logUploadedImage")).toHaveCount(1);
     await expect(entry.locator("img.logUploadedImage")).toBeVisible();
+    // Letterboxed, not centre-cropped, so a tall screenshot stays readable.
+    await expect(entry.locator("img.logUploadedImage")).toHaveCSS("object-fit", "contain");
 
     // Expand the More panel.
     await entry.locator(".logDisclosure").click();
@@ -292,6 +368,13 @@ test.describe("log-detail.html — new Lit-triad page", () => {
     // only non-data: <img> allowed inside the panel).
     await expect(entry.locator("img.logUploadedImage")).toHaveCount(1);
     await expect(entry.locator('.moreInfo img[src^="data:"]')).toHaveCount(0);
+
+    // The thumbnail is a click target that opens a full-size
+    // lightbox shared across the whole log viewer.
+    await entry.locator(".logImageButton").click();
+    const lightbox = page.locator('cts-modal[data-testid="image-lightbox"]');
+    await expect(lightbox).toHaveAttribute("open", "");
+    await expect(lightbox.locator("img.lightboxImage")).toHaveAttribute("src", richEntry.img);
 
     // schema_link → clickable link to the validated schema.
     await expect(entry.locator("a.moreInfo-schemaLink")).toHaveAttribute(
@@ -430,7 +513,8 @@ test.describe("log-detail.html — new Lit-triad page", () => {
 
     const header = page.locator("cts-log-detail-header");
     await expect(page.locator('[data-testid="hero-waiting"]')).toBeVisible();
-    await expect(page.locator('[data-testid="status-bar-primary"]')).toHaveCount(0);
+    // The bar's primary is Stop, the one action a paused test supports.
+    await expect(page.locator('[data-testid="status-bar-primary"]')).toContainText("Stop");
     await expect(header).not.toContainText("Start Test");
     await expect(header).not.toContainText("Click Start");
     await expect(header).not.toContainText("Action required");
@@ -525,8 +609,11 @@ test.describe("log-detail.html — new Lit-triad page", () => {
     const repeat = page.locator('cts-log-detail-header [data-testid="status-bar-repeat"]');
     await expect(repeat).toBeVisible();
     await expect(repeat).toContainText("Repeat Test");
-    // Repeat is not Start (#1862): the WAITING bar still has no primary.
-    await expect(page.locator('[data-testid="status-bar-primary"]')).toHaveCount(0);
+    // Repeat is not Start (#1862): the WAITING bar's primary is Stop.
+    await expect(page.locator('[data-testid="status-bar-primary"]')).toContainText("Stop");
+    await expect(page.locator('[data-testid="status-bar-primary"]')).not.toContainText(
+      "Start Test",
+    );
 
     await repeat.locator("button").first().click();
     await expect.poll(() => runnerCalls.length, { timeout: 5000 }).toBeGreaterThan(0);
@@ -537,7 +624,7 @@ test.describe("log-detail.html — new Lit-triad page", () => {
     page,
   }) => {
     // The shortcut used to click `[data-testid="status-bar-primary"]`, which on
-    // a live bar is Stop (running) or Start Test (needs-start) — so repointing
+    // a live bar is Stop (waiting / running) or Start Test (needs-start) — so repointing
     // it at `[data-action="repeat-test"]` is what makes the shortcut agree with
     // the button in every phase. Without this, the selector change is unguarded.
     await setupFailFast(page);
@@ -989,6 +1076,18 @@ test.describe("log-detail.html — new Lit-triad page", () => {
         body: JSON.stringify({ status: "FINISHED", result: "PASSED" }),
       }),
     );
+    // The click below navigates for real (full page load), landing on s-0's
+    // OWN log-detail page — which fires its own /api/log and /api/runner
+    // bootstrap fetches for "s-0", distinct from the /api/info/s-* fan-out
+    // mock above (which only covers the ORIGIN page's sibling colouring).
+    // Without these, whether those fetches land before or after afterEach's
+    // synchronous expectNoUnmockedCalls check is a timing race that flakes
+    // under parallel-worker load (#1916), sharpened by #1915's extra
+    // synchronous work per applyFindings() call.
+    await page.route("**/api/log/s-*", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify([]) }),
+    );
+    await page.route("**/api/runner/s-*", (route) => route.fulfill({ status: 404, body: "" }));
     await setupCommonRoutes(page);
 
     await page.goto(`/log-detail.html?log=${encodeURIComponent(MOCK_TEST_STATUS.testId)}`);
@@ -1079,7 +1178,7 @@ test.describe("log-detail.html — new Lit-triad page", () => {
         body: JSON.stringify({ status: "INTERRUPTED", result: "FAILED" }),
       }),
     );
-    // 404 sibling: its segment must settle to the static skip fill, not pulse
+    // 404 sibling: its segment must settle to the static neutral fill, not pulse
     // pending forever (R18/KTD3 — _statusResolved set in the error branch).
     await page.route("**/api/info/sib-404-1*", (route) => route.fulfill({ status: 404, body: "" }));
     await setupCommonRoutes(page);
@@ -1091,12 +1190,12 @@ test.describe("log-detail.html — new Lit-triad page", () => {
     await expect(segments).toHaveCount(4);
 
     // After the fan-out resolves: sibling 1 = pass, sibling 2 = fail, sibling
-    // 3 settled to skip (NOT pending). The marked module (the viewed test)
+    // 3 settled to neutral (NOT pending). The marked module (the viewed test)
     // has no fan-out status of its own (its only instance is the viewed one,
     // which 200s through the main /api/info route) → resolves to PASSED.
     await expect(segments.nth(1)).toHaveClass(/cts-pst-seg--pass/);
     await expect(segments.nth(2)).toHaveClass(/cts-pst-seg--fail/);
-    await expect(segments.nth(3)).toHaveClass(/cts-pst-seg--skip/);
+    await expect(segments.nth(3)).toHaveClass(/cts-pst-seg--neutral/);
     // The 404 segment must NOT keep the pending class.
     await expect(segments.nth(3)).not.toHaveClass(/cts-pst-seg--pending/);
   });
@@ -1127,6 +1226,12 @@ test.describe("log-detail.html — new Lit-triad page", () => {
         body: JSON.stringify({ status: "FINISHED", result: "PASSED" }),
       }),
     );
+    // Mock the sibling's own post-navigation bootstrap fetches too — see the
+    // identical block in the "U6/R15" test above for why (#1916, #1915).
+    await page.route("**/api/log/s-*", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify([]) }),
+    );
+    await page.route("**/api/runner/s-*", (route) => route.fulfill({ status: 404, body: "" }));
     await setupCommonRoutes(page, { user: null }); // anonymous viewer
 
     await page.goto(
@@ -1213,10 +1318,10 @@ test.describe("log-detail.html — new Lit-triad page", () => {
     await expect(segments).toHaveCount(4);
 
     // Wait until the fan-out settles: the reachable siblings colour, and the 404
-    // sibling settles to the neutral skip fill (not stuck pending — R18/KTD3).
+    // sibling settles to the neutral fill (not stuck pending — R18/KTD3).
     await expect(segments.nth(1)).toHaveClass(/cts-pst-seg--pass/);
     await expect(segments.nth(2)).toHaveClass(/cts-pst-seg--fail/);
-    await expect(segments.nth(3)).toHaveClass(/cts-pst-seg--skip/);
+    await expect(segments.nth(3)).toHaveClass(/cts-pst-seg--neutral/);
     await expect(segments.nth(3)).not.toHaveClass(/cts-pst-seg--pending/);
 
     // The unreachable 404 sibling stays an inert <a role="img"> with no href (R2);
@@ -1730,6 +1835,53 @@ test.describe("log-detail.html — new Lit-triad page", () => {
     expect(apiRequests.filter((u) => u.includes("/api/runner/"))).toHaveLength(0);
   });
 
+  test("public mode: a WAITING test offers no Stop and sends no DELETE", async ({ page }) => {
+    // A read-only viewer can neither launch nor cancel runs. The WAITING bar
+    // gained Stop for owners; the public view must hide it like Start and
+    // Repeat, or a viewer could cancel someone else's run.
+    /** @type {string[]} */
+    const runnerCalls = [];
+    page.on("request", (req) => {
+      if (req.url().includes("/api/runner/")) runnerCalls.push(`${req.method()} ${req.url()}`);
+    });
+
+    await setupFailFast(page);
+    await setupV2Routes(page, {
+      testInfo: MOCK_TEST_RUNNING_2,
+      logEntries: MOCK_LOG_ENTRIES,
+    });
+    await setupCommonRoutes(page, { user: null });
+
+    await page.goto(
+      `/log-detail.html?log=${encodeURIComponent(MOCK_TEST_RUNNING_2.testId)}&public=true`,
+    );
+
+    const bar = page.locator('[data-testid="status-bar"]');
+    await expect(bar.locator('cts-badge[label="WAITING"]')).toHaveCount(1);
+    await expect(page.locator('[data-testid="status-bar-primary"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid="status-bar-repeat"]')).toHaveCount(0);
+    await expect(bar).not.toContainText("Stop");
+    expect(runnerCalls.filter((c) => c.startsWith("DELETE"))).toHaveLength(0);
+  });
+
+  test("public mode: a RUNNING test offers no Stop", async ({ page }) => {
+    await setupFailFast(page);
+    await setupV2Routes(page, {
+      testInfo: MOCK_TEST_RUNNING,
+      logEntries: MOCK_LOG_ENTRIES,
+    });
+    await setupCommonRoutes(page, { user: null });
+
+    await page.goto(
+      `/log-detail.html?log=${encodeURIComponent(MOCK_TEST_RUNNING.testId)}&public=true`,
+    );
+
+    const bar = page.locator('[data-testid="status-bar"]');
+    await expect(bar.locator('cts-badge[label="RUNNING"]')).toHaveCount(1);
+    await expect(page.locator('[data-testid="status-bar-primary"]')).toHaveCount(0);
+    await expect(bar).not.toContainText("Stop");
+  });
+
   test("public mode: Download Logs requests /api/log/exporthtml/<id> with public=true", async ({
     page,
   }) => {
@@ -1997,6 +2149,20 @@ test.describe("log-detail.html — new Lit-triad page", () => {
       result: "FAILED",
       finalStatus: "INTERRUPTED",
       bannerText: /Test failed/i,
+      statusBadgeLabel: "INTERRUPTED",
+    }),
+  );
+
+  // A test stopped before completion keeps the WARNING an earlier condition
+  // wrote as an interim value; it is not a verdict, so the banner must read
+  // "Test interrupted", never "Test passed with warnings". Only FAILED wins
+  // over INTERRUPTED.
+  test(
+    "terminal-state refresh — INTERRUPTED+WARNING reads as 'Test interrupted'",
+    terminalRefreshTest({
+      result: "WARNING",
+      finalStatus: "INTERRUPTED",
+      bannerText: /Test interrupted/i,
       statusBadgeLabel: "INTERRUPTED",
     }),
   );
@@ -2450,6 +2616,15 @@ test.describe("log-detail.html — new Lit-triad page", () => {
     // The Copy-to-clipboard button re-copies on click via writeText.
     await result.locator(".plinkCopyBtn").click();
     await expect.poll(() => page.evaluate(() => window.__clipboardWriteText)).toBe(SHARE_LINK);
+
+    // "Send via email" sits alongside Copy. It is an anchor, so the mailto:
+    // URL itself is assertable without handing off to a mail client.
+    const emailLink = result.locator(".plinkEmailBtn a");
+    await expect(emailLink).toBeVisible();
+    await expect(emailLink).toHaveAttribute(
+      "href",
+      `mailto:?subject=OpenID%20Foundation%20Conformance%20Test%20Results&body=${encodeURIComponent(SHARE_LINK)}`,
+    );
   });
 
   test("Private link: re-opening the dialog clears the previous result", async ({ page }) => {
@@ -2491,6 +2666,77 @@ test.describe("log-detail.html — new Lit-triad page", () => {
     await page.keyboard.press("Escape");
     await expect(dialog).toBeHidden();
     await openDialog();
+    await expect(result).toHaveCount(0);
+  });
+
+  test("Private link: expiry presets drive the days input and the exp query", async ({ page }) => {
+    const SHARE_LINK = "https://example.test/login.html?token=preset";
+
+    await setupFailFast(page);
+    await setupV2Routes(page, {
+      testInfo: MOCK_TEST_STATUS,
+      logEntries: MOCK_LOG_ENTRIES,
+    });
+    await setupCommonRoutes(page);
+    /** @type {string[]} */
+    const shareUrls = [];
+    await page.route(`**/api/info/${MOCK_TEST_STATUS.testId}/share*`, (route) => {
+      shareUrls.push(route.request().url());
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ link: SHARE_LINK, message: "" }),
+      });
+    });
+
+    await page.goto(`/log-detail.html?log=${encodeURIComponent(MOCK_TEST_STATUS.testId)}`);
+    await expect(page.locator("cts-log-detail-header")).toContainText(MOCK_TEST_STATUS.testName);
+
+    const overflow = page.locator('cts-action-overflow[data-testid="status-bar-overflow"]');
+    await overflow.locator('[data-testid="overflow-trigger"]').click();
+    await overflow.locator('[data-action-id="share-link"]').click();
+
+    const dialog = page.locator('[data-testid="private-link-dialog"]');
+    await expect(dialog).toBeVisible();
+    const presets = dialog.locator('[data-testid="private-link-presets"] .plinkPreset button');
+    const days = dialog.locator(".plinkDays");
+    const result = dialog.locator('[data-testid="private-link-result"]');
+
+    // Four presets, "1 month" (the 30-day default) pressed on open. The
+    // presets and the custom input share one fieldset named "Valid for", so
+    // the input's accessible context is not lost when tabbing straight to it.
+    await expect(presets).toHaveText(["1 week", "1 month", "6 months", "1 year"]);
+    await expect(presets.nth(1)).toHaveAttribute("aria-pressed", "true");
+    await expect(days).toHaveValue("30");
+    await expect(dialog.locator("fieldset.plinkExpiry legend")).toHaveText("Valid for");
+    await expect(dialog.locator("fieldset.plinkExpiry .plinkDays")).toHaveCount(1);
+
+    // Pick "1 year": input follows, pressed state moves, exp=365 is sent.
+    await presets.nth(3).click();
+    await expect(days).toHaveValue("365");
+    await expect(presets.nth(3)).toHaveAttribute("aria-pressed", "true");
+    await expect(presets.nth(1)).toHaveAttribute("aria-pressed", "false");
+    await dialog.locator(".plinkGenerateBtn").click();
+    await expect(result).toBeVisible();
+    expect(shareUrls).toHaveLength(1);
+    expect(shareUrls[0]).toContain("exp=365");
+
+    // Picking another preset discards the generated link — it was minted for
+    // 365 days and must not stay on screen under a pressed "1 week".
+    await presets.nth(0).click();
+    await expect(days).toHaveValue("7");
+    await expect(result).toHaveCount(0);
+
+    // A custom value un-presses every preset; the input still wins.
+    await days.fill("45");
+    await expect(dialog.locator('.plinkPreset button[aria-pressed="true"]')).toHaveCount(0);
+    await dialog.locator(".plinkGenerateBtn").click();
+    await expect(result).toBeVisible();
+    await expect.poll(() => shareUrls.length).toBe(2);
+    expect(shareUrls[1]).toContain("exp=45");
+
+    // Typing in the input discards the result too.
+    await days.fill("46");
     await expect(result).toHaveCount(0);
   });
 
@@ -2648,6 +2894,71 @@ test.describe("log-detail.html — new Lit-triad page", () => {
     });
 
     expect(eventDetail).toMatchObject({ entryId: expect.any(String) });
+  });
+
+  test("rapid successive failure-jump clicks only flash the second (latest) target", async ({
+    page,
+  }) => {
+    // flashArrivalWhenScrollSettles() tracks one pending arrival flash at a
+    // time (cancelPendingArrivalFlash in log-detail.js): clicking a second
+    // failure row before the first jump's scroll settles must cancel the
+    // first's pending flash rather than leaving both armed — the browser
+    // coalesces the redirected scroll into one motion, so a single
+    // scrollend would otherwise flash the abandoned first target too.
+    const failedTestInfo = {
+      ...MOCK_TEST_FAILED,
+      results: [
+        { _id: "f-2", result: "FAILURE", src: "ValidateIdToken", msg: "sig invalid" },
+        { _id: "f-3", result: "FAILURE", src: "CheckTestOutcome", msg: "1 failure" },
+      ],
+    };
+    await setupFailFast(page);
+    await setupV2Routes(page, { testInfo: failedTestInfo, logEntries: MOCK_FAILED_LOG_ENTRIES });
+    await setupCommonRoutes(page);
+    await page.goto(`/log-detail.html?log=${encodeURIComponent(failedTestInfo.testId)}`);
+
+    await expect(
+      page.locator("cts-log-detail-header cts-failure-summary .failureText").first(),
+    ).toBeVisible();
+    await expect(page.locator('cts-log-entry[data-entry-id="f-2"] .logItem')).toBeAttached();
+    await expect(page.locator('cts-log-entry[data-entry-id="f-3"] .logItem')).toBeAttached();
+
+    await page.evaluate(() => {
+      /** @type {any} */ (window).__flashLog = [];
+      for (const id of ["f-2", "f-3"]) {
+        const item = document.querySelector(`cts-log-entry[data-entry-id="${id}"] .logItem`);
+        new MutationObserver(() => {
+          /** @type {any} */ (window).__flashLog.push({
+            id,
+            flashing: /** @type {Element} */ (item).hasAttribute("data-flash-arrival"),
+          });
+        }).observe(/** @type {Element} */ (item), {
+          attributes: true,
+          attributeFilter: ["data-flash-arrival"],
+        });
+      }
+    });
+
+    // Dispatch both clicks back-to-back in one JS tick (not two Playwright
+    // .click() calls) — Playwright's own actionability/stability wait would
+    // stall the second click behind the first jump's in-flight smooth
+    // scroll, which defeats the race this test is trying to reproduce.
+    await page.evaluate(() => {
+      const links = document.querySelectorAll(
+        "cts-log-detail-header cts-failure-summary .failureText",
+      );
+      /** @type {HTMLElement} */ (links[0]).click();
+      /** @type {HTMLElement} */ (links[1]).click();
+    });
+
+    await page.waitForTimeout(2500);
+
+    const log = await page.evaluate(() => /** @type {any} */ (window).__flashLog);
+    const f2Events = log.filter((/** @type {any} */ e) => e.id === "f-2");
+    const f3Events = log.filter((/** @type {any} */ e) => e.id === "f-3");
+    expect(f2Events).toHaveLength(0); // cancelled before its flash ever started
+    expect(f3Events.some((/** @type {any} */ e) => e.flashing)).toBe(true);
+    expect(f3Events.at(-1).flashing).toBe(false); // self-cleared
   });
 
   test("failure summary swaps between header and page-level positions at 1024px breakpoint", async ({
@@ -4831,5 +5142,232 @@ test.describe("log-detail.html — exported values grid (#1861)", () => {
     // cycle 2+: runner 404 (flushed) → cache reset → grid clears even though
     // /api/info still reports WAITING (the WAITING hero keeps rendering).
     await expect(panel).toHaveCount(0, { timeout: 10000 });
+  });
+});
+
+test.describe("log-detail.html — browser-URL prompt: POST + visited (#1869)", () => {
+  test.afterEach(async ({ page }) => {
+    expectNoUnmockedCalls(page);
+  });
+
+  function waitingInfo(testId) {
+    return {
+      ...MOCK_TEST_STATUS,
+      _id: testId,
+      testId,
+      status: "WAITING",
+      result: null,
+    };
+  }
+
+  /**
+   * Register the /api/info, /api/log, and /api/runner routes for a browser
+   * -slot test. The /api/runner payload is exactly `{ status: "WAITING",
+   * browser }` — the shape the runner-poll loop actually returns.
+   * @param {import("@playwright/test").Page} page
+   * @param {string} testId
+   * @param {object} browser
+   */
+  async function setupBrowserSlotRoutes(page, testId, browser) {
+    await setupV2Routes(page, { testInfo: waitingInfo(testId), logEntries: MOCK_LOG_ENTRIES });
+    await page.route(`**/api/runner/${testId}`, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ status: "WAITING", browser }),
+      }),
+    );
+  }
+
+  test("GET urlsWithMethod entry renders like a plain urls entry (regression guard)", async ({
+    page,
+  }) => {
+    await setupFailFast(page);
+    const testId = "test-browser-get-001";
+    const url = "https://op.example.com/authorize?client_id=test";
+    await setupBrowserSlotRoutes(page, testId, {
+      urlsWithMethod: [{ url, method: "GET" }],
+    });
+    await setupCommonRoutes(page);
+
+    await page.goto(`/log-detail.html?log=${encodeURIComponent(testId)}`);
+
+    const slot = page.locator('[data-slot="browser"]');
+    await expect(slot.locator("code", { hasText: url })).toBeVisible();
+    await expect(slot.locator(".visitUrlBtn")).toBeVisible();
+    await expect(slot.locator("form.redirect")).toHaveCount(0);
+    await expect(slot).not.toContainText("POST");
+  });
+
+  test("POST urlsWithMethod entry renders an HTTP-request preview and submits a real POST", async ({
+    page,
+  }) => {
+    await setupFailFast(page);
+    const testId = "test-browser-post-001";
+    const url = "https://rp.example.com/callback?SAMLResponse=abc123&RelayState=xyz";
+    await setupBrowserSlotRoutes(page, testId, {
+      urlsWithMethod: [{ url, method: "POST" }],
+    });
+
+    /** @type {string | null} */
+    let capturedMethod = null;
+    /** @type {string | null} */
+    let capturedPostData = null;
+    await page.context().route("https://rp.example.com/callback", async (route) => {
+      capturedMethod = route.request().method();
+      capturedPostData = route.request().postData();
+      await route.fulfill({ status: 200, contentType: "text/html", body: "" });
+    });
+
+    let visitCalled = false;
+    await page.route(
+      `**/api/runner/browser/${testId}/visit?url=${encodeURIComponent(url)}`,
+      (route) => {
+        visitCalled = true;
+        return route.fulfill({ status: 204, body: "" });
+      },
+    );
+
+    await setupCommonRoutes(page);
+    await page.goto(`/log-detail.html?log=${encodeURIComponent(testId)}`);
+
+    const slot = page.locator('[data-slot="browser"]');
+    // Rendered as a request preview, not a bare GET-style URL link.
+    const pre = slot.locator("pre");
+    await expect(pre).toContainText("POST https://rp.example.com/callback HTTP 1.1");
+    await expect(pre).toContainText("Content-Type: application/x-www-form-urlencoded");
+    await expect(pre).toContainText("SAMLResponse=abc123&RelayState=xyz");
+    await expect(slot.locator("code", { hasText: url })).toHaveCount(0);
+
+    // The form's target="_blank" opens the POST navigation in a new tab —
+    // this page is untouched, so no extra route wiring is needed here.
+    await slot.locator(".visitUrlBtn button").click();
+
+    await expect.poll(() => capturedMethod, { timeout: 5000 }).toBe("POST");
+    expect(capturedPostData).toBe("SAMLResponse=abc123&RelayState=xyz");
+    await expect.poll(() => visitCalled, { timeout: 5000 }).toBe(true);
+  });
+
+  test("visitedUrlsWithMethod entry renders a disabled Visited row, not a live one", async ({
+    page,
+  }) => {
+    await setupFailFast(page);
+    const testId = "test-browser-visited-001";
+    const url = "https://op.example.com/authorize?client_id=test";
+    await setupBrowserSlotRoutes(page, testId, {
+      visitedUrlsWithMethod: [{ url, method: "GET" }],
+    });
+    await setupCommonRoutes(page);
+
+    await page.goto(`/log-detail.html?log=${encodeURIComponent(testId)}`);
+
+    const slot = page.locator('[data-slot="browser"]');
+    await expect(slot).toContainText("Visited:");
+    const visitedBtn = slot.locator("cts-button[label='Visited']");
+    await expect(visitedBtn).toBeVisible();
+    await expect(visitedBtn).toHaveAttribute("disabled", "");
+    await expect(slot.locator(".visitUrlBtn")).toHaveCount(0);
+  });
+
+  test("a payload where every entry is already visited still renders (not an empty slot)", async ({
+    page,
+  }) => {
+    await setupFailFast(page);
+    const testId = "test-browser-visited-002";
+    await setupBrowserSlotRoutes(page, testId, {
+      visitedUrlsWithMethod: [
+        { url: "https://op.example.com/authorize?client_id=test", method: "GET" },
+      ],
+    });
+    await setupCommonRoutes(page);
+
+    await page.goto(`/log-detail.html?log=${encodeURIComponent(testId)}`);
+
+    const slot = page.locator('[data-slot="browser"]');
+    await expect(slot.locator(".v2-browser-wrapper")).toHaveCount(1);
+    await expect(slot).toContainText("Visited:");
+  });
+
+  test("the heading and first row are visibly separated, not flush", async ({ page }) => {
+    await setupFailFast(page);
+    const testId = "test-browser-spacing-001";
+    await setupBrowserSlotRoutes(page, testId, {
+      urlsWithMethod: [{ url: "https://op.example.com/authorize?client_id=test", method: "GET" }],
+    });
+    await setupCommonRoutes(page);
+
+    await page.goto(`/log-detail.html?log=${encodeURIComponent(testId)}`);
+
+    const wrapper = page.locator('[data-slot="browser"] .v2-browser-wrapper');
+    await expect(wrapper).toBeVisible();
+    const gap = await wrapper.evaluate((el) => getComputedStyle(el).gap);
+    expect(gap).not.toBe("0px");
+    expect(gap).not.toBe("normal");
+  });
+
+  // #1884 — the upload-needed CTA rendered into the same browser slot.
+  test("a single outstanding placeholder renders singular copy and an Upload image link", async ({
+    page,
+  }) => {
+    await setupFailFast(page);
+    const testId = "test-browser-upload-001";
+    await setupBrowserSlotRoutes(page, testId, { uploadsRequired: 1 });
+    await setupCommonRoutes(page);
+
+    await page.goto(`/log-detail.html?log=${encodeURIComponent(testId)}`);
+
+    const slot = page.locator('[data-slot="browser"]');
+    await expect(slot).toContainText("1 image needs to be uploaded");
+    const uploadLink = slot.locator("cts-link-button");
+    await expect(uploadLink).toBeVisible();
+    await expect(uploadLink).toHaveAttribute("label", "Upload image");
+    await expect(uploadLink).toHaveAttribute(
+      "href",
+      `/upload.html?log=${encodeURIComponent(testId)}`,
+    );
+  });
+
+  test("multiple outstanding placeholders render plural copy and label", async ({ page }) => {
+    await setupFailFast(page);
+    const testId = "test-browser-upload-002";
+    await setupBrowserSlotRoutes(page, testId, { uploadsRequired: 3 });
+    await setupCommonRoutes(page);
+
+    await page.goto(`/log-detail.html?log=${encodeURIComponent(testId)}`);
+
+    const slot = page.locator('[data-slot="browser"]');
+    await expect(slot).toContainText("3 images need to be uploaded");
+    await expect(slot.locator("cts-link-button")).toHaveAttribute("label", "Upload images");
+  });
+
+  test("an upload-only payload (no pending URLs) still renders, not an empty slot (regression guard)", async ({
+    page,
+  }) => {
+    await setupFailFast(page);
+    const testId = "test-browser-upload-003";
+    await setupBrowserSlotRoutes(page, testId, { uploadsRequired: 1 });
+    await setupCommonRoutes(page);
+
+    await page.goto(`/log-detail.html?log=${encodeURIComponent(testId)}`);
+
+    const slot = page.locator('[data-slot="browser"]');
+    await expect(slot.locator(".v2-browser-wrapper")).toHaveCount(1);
+    await expect(slot.locator("cts-link-button")).toBeVisible();
+  });
+
+  test("uploadsRequired: 0 renders no upload CTA", async ({ page }) => {
+    await setupFailFast(page);
+    const testId = "test-browser-upload-004";
+    await setupBrowserSlotRoutes(page, testId, {
+      urlsWithMethod: [{ url: "https://op.example.com/authorize?client_id=test", method: "GET" }],
+      uploadsRequired: 0,
+    });
+    await setupCommonRoutes(page);
+
+    await page.goto(`/log-detail.html?log=${encodeURIComponent(testId)}`);
+
+    const slot = page.locator('[data-slot="browser"]');
+    await expect(slot.locator("cts-link-button")).toHaveCount(0);
+    await expect(slot).not.toContainText("needs to be uploaded");
   });
 });

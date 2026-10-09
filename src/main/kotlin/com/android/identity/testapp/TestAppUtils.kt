@@ -75,13 +75,18 @@ object TestAppUtils {
     // This domain is for KeylessSdJwtVcCredential
     const val CREDENTIAL_DOMAIN_SDJWT_KEYLESS = "sdjwt_keyless"
 
+	// documentStore and docTypeToDocumentId are process-wide singleton state that
+	// documentStoreInit() replaces wholesale, so provisioning and the lookups that
+	// follow it must run as one critical section across concurrently executing modules.
 	@JvmOverloads
+	@Synchronized
 	fun generateDeviceResponse(
 		sessionTranscript: ByteArray,
 		requestedDocType: String? = null,
 		requestedClaims: Map<String, Set<String>>? = null
 	): ByteArray {
 		return runBlocking {
+			documentStoreInit()
 			generateEncodedDeviceResponse(sessionTranscript, requestedDocType, requestedClaims)
 		}
 	}
@@ -191,12 +196,6 @@ object TestAppUtils {
         EUPersonalID.getDocumentType(),
         UtopiaMovieTicket.getDocumentType()
     )
-
-	fun initialise() {
-		runBlocking {
-			documentStoreInit();
-		}
-	}
 
 	var documentStore: DocumentStore? = null
 
@@ -356,6 +355,11 @@ object TestAppUtils {
         )
 
         val now = Clock.System.now().truncateToWholeSeconds()
+        // The one hour backdate came from the multipaz test app code in
+        // https://github.com/openwallet-foundation/multipaz/pull/814 with no stated reason. It
+        // might be to allow for clock skew - and if it were removed we would still want to allow
+        // for clock skew, as a verifier's clock may run behind ours. A real wallet is in any case
+        // unlikely to present a credential its issuer minted only seconds earlier.
         val signedAt = now - 1.hours
         val validFrom =  now - 1.hours
         val validUntil = now + 365.days
@@ -418,7 +422,13 @@ object TestAppUtils {
         numCredentialsPerDomain: Int,
         givenNameOverride: String
     ) {
-        val issuerNamespaces = buildIssuerNamespaces {
+        // multipaz's EUPersonalID sample data uses attribute identifiers the PID Rulebook no longer
+        // defines, so the PID gets the same attributes the emulated issuer mints.
+        val issuerNamespaces = if (documentType.mdocDocumentType?.docType == EUPersonalID.EUPID_DOCTYPE) {
+            VciMdocUtils.buildIssuerNamespacesForDocType(
+                EUPersonalID.EUPID_DOCTYPE, signedAt, validUntil,
+                VciMdocUtils.subjectCountry(dsKey.certChain.certificates.first()) ?: "US")
+        } else buildIssuerNamespaces {
             for ((nsName, ns) in documentType.mdocDocumentType?.namespaces!!) {
                 addNamespace(nsName) {
                     for ((deName, de) in ns.dataElements) {

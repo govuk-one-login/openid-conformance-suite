@@ -72,13 +72,38 @@ public class PaginationRequest {
 		this.order = order;
 	}
 
+	/**
+	 * How a searched-for term is handed to a listing query: quoted, so that it is one phrase
+	 * rather than a set of words any of which would do.
+	 *
+	 * <p>Public and static because a bulk delete has to search for exactly what the listing it
+	 * is deleting searched for. Two spellings of this would mean a delete that removes a
+	 * different set from the one that was shown.
+	 *
+	 * @param search what the caller typed, or null
+	 * @return that as a phrase, or null when nothing was searched for
+	 */
+	public static String searchTerm(String search) {
+		return Strings.isNullOrEmpty(search) ? null : '"' + search + '"';
+	}
+
 	public <T> PaginationResponse<T> getSliceResponse(
 			Function<Pageable, Slice<T>> queryAll,
 			BiFunction<String, Pageable, Slice<T>> querySearch) {
 
-		Slice<T> results = Strings.isNullOrEmpty(search)
-				? queryAll.apply(getPageable())
-				: querySearch.apply('\"' + search + '\"', getPageable());
+		return getSliceResponse((term, pageable) -> term == null
+				? queryAll.apply(pageable)
+				: querySearch.apply(term, pageable));
+	}
+
+	/**
+	 * @param query is given the term to search for - quoted, so that it is one phrase, or null
+	 *              when nothing was searched for - and the page to return
+	 * @return what it returned, in the paging envelope the listing endpoints answer with
+	 */
+	public <T> PaginationResponse<T> getSliceResponse(BiFunction<String, Pageable, Slice<T>> query) {
+
+		Slice<T> results = query.apply(searchTerm(search), getPageable());
 
 		int pageLength = length == 0 ? 10 : length;
 		long syntheticCount = results.hasNext()
@@ -104,11 +129,14 @@ public class PaginationRequest {
 
 		Sort sort = Sort.unsorted();
 
-		if (order != null) {
+		if (!Strings.isNullOrEmpty(order)) {
 			String[] orderParts = order.split(",");
 			for (int i = 0; i < orderParts.length; i += 2) {
-				String column = orderParts[i];
-				String dir = (i + 1 < orderParts.length) ? orderParts[i + 1] : "asc";
+				String column = orderParts[i].trim();
+				if (column.isEmpty()) {
+					continue;
+				}
+				String dir = (i + 1 < orderParts.length) ? orderParts[i + 1].trim() : "asc";
 				Order order = dir.equals("desc") ? Sort.Order.desc(column) : Sort.Order.asc(column);
 				sort = sort.and(Sort.by(order));
 			}

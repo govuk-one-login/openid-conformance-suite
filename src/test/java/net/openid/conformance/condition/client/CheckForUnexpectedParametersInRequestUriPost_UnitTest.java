@@ -44,6 +44,20 @@ public class CheckForUnexpectedParametersInRequestUriPost_UnitTest {
 	}
 
 	@Test
+	public void testEvaluate_noBody() {
+		env.putObject("incoming_request", new JsonObject());
+		cond.execute(env);
+	}
+
+	@Test
+	public void testEvaluate_bodyNotParsedAsFormParams() {
+		JsonObject incoming = new JsonObject();
+		incoming.addProperty("body", "{\"wallet_nonce\": \"abc\"}");
+		env.putObject("incoming_request", incoming);
+		assertThrows(ConditionError.class, () -> cond.execute(env));
+	}
+
+	@Test
 	public void testEvaluate_walletNonceOnly() {
 		putFormParams("{\"wallet_nonce\": \"abc\"}");
 		cond.execute(env);

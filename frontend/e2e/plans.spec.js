@@ -2,8 +2,9 @@ import { test, expect } from "@playwright/test";
 import {
   setupCommonRoutes,
   setupFailFast,
-  setupTestInfoRoute,
+  setupPlanStatusRoute,
   expectNoUnmockedCalls,
+  wrapDataTablesResponse,
 } from "./helpers/routes.js";
 import { MOCK_PLAN_LIST, MOCK_PLAN_INFO } from "./fixtures/mock-plans.js";
 import { MOCK_ADMIN_USER } from "./fixtures/mock-users.js";
@@ -15,10 +16,11 @@ import { MOCK_ADMIN_USER } from "./fixtures/mock-users.js";
  * plan id slug, description, module status grid, metadata row), Show-more
  * pagination, and a config-viewer modal.
  *
- * Module status is NOT in the /api/plan payload (Plan.Module carries only
- * testModule + instances). Each module's latest result is fetched from
- * /api/info/<lastInstance> and drives a color-coded status box — so these
- * tests mock /api/info via setupTestInfoRoute(MOCK_PLAN_INFO).
+ * Module status is NOT in the /api/plan listing payload (its modules carry
+ * only testModule + instances). Each visible card fetches /api/plan/<id>
+ * once, whose modules carry their latest status and result, and that drives
+ * the color-coded status boxes — so these tests mock it via
+ * setupPlanStatusRoute(MOCK_PLAN_LIST, MOCK_PLAN_INFO).
  *
  * The host keeps id="plansListing"; cts-plan-list is Light DOM so descendant
  * queries resolve through to the cards. Plan-name clicks emit
@@ -51,7 +53,7 @@ test.describe("plans.html — Plans List", () => {
   test("loads and renders plans as cards", async ({ page }) => {
     await setupFailFast(page);
     await mockPlanRoute(page);
-    await setupTestInfoRoute(page, MOCK_PLAN_INFO);
+    await setupPlanStatusRoute(page, MOCK_PLAN_LIST, MOCK_PLAN_INFO);
     await setupCommonRoutes(page);
 
     await page.goto("/plans.html");
@@ -93,8 +95,8 @@ test.describe("plans.html — Plans List", () => {
     );
 
     // Module status segments (cts-plan-status overview bar) resolve from
-    // /api/info: a run module recolors to its status, a never-run module stays
-    // a static skip segment. Each segment is keyed by its accessible name
+    // /api/plan/<id>: a run module recolors to its status, a never-run module stays
+    // a static neutral segment. Each segment is keyed by its accessible name
     // ("<module>: <status>"); the trailing colon disambiguates id prefixes.
     await expect(
       page.locator(
@@ -110,13 +112,13 @@ test.describe("plans.html — Plans List", () => {
       page.locator(
         "#plansListing [data-testid='plan-status-segment'][aria-label^='oidcc-codereuse:']",
       ),
-    ).toHaveClass(/cts-pst-seg--skip/);
+    ).toHaveClass(/cts-pst-seg--neutral/);
   });
 
   test("navbar brand points at the plans home for authenticated users", async ({ page }) => {
     await setupFailFast(page);
     await mockPlanRoute(page);
-    await setupTestInfoRoute(page, MOCK_PLAN_INFO);
+    await setupPlanStatusRoute(page, MOCK_PLAN_LIST, MOCK_PLAN_INFO);
     await setupCommonRoutes(page);
 
     await page.goto("/plans.html");
@@ -132,7 +134,7 @@ test.describe("plans.html — Plans List", () => {
   test("admin users see owner pills", async ({ page }) => {
     await setupFailFast(page);
     await mockPlanRoute(page);
-    await setupTestInfoRoute(page, MOCK_PLAN_INFO);
+    await setupPlanStatusRoute(page, MOCK_PLAN_LIST, MOCK_PLAN_INFO);
     await setupCommonRoutes(page, { user: MOCK_ADMIN_USER });
 
     await page.goto("/plans.html");
@@ -168,7 +170,7 @@ test.describe("plans.html — Plans List", () => {
         body: JSON.stringify(body),
       });
     });
-    await setupTestInfoRoute(page, MOCK_PLAN_INFO);
+    await setupPlanStatusRoute(page, MOCK_PLAN_LIST, MOCK_PLAN_INFO);
     await setupCommonRoutes(page);
 
     await page.goto("/plans.html?public=true");
@@ -192,7 +194,7 @@ test.describe("plans.html — Plans List", () => {
   test("admin viewing ?public=true still hides owner and config", async ({ page }) => {
     await setupFailFast(page);
     await mockPlanRoute(page);
-    await setupTestInfoRoute(page, MOCK_PLAN_INFO);
+    await setupPlanStatusRoute(page, MOCK_PLAN_LIST, MOCK_PLAN_INFO);
     await setupCommonRoutes(page, { user: MOCK_ADMIN_USER });
 
     await page.goto("/plans.html?public=true");
@@ -208,7 +210,7 @@ test.describe("plans.html — Plans List", () => {
   test("clicking a plan name navigates to plan-detail.html", async ({ page }) => {
     await setupFailFast(page);
     await mockPlanRoute(page);
-    await setupTestInfoRoute(page, MOCK_PLAN_INFO);
+    await setupPlanStatusRoute(page, MOCK_PLAN_LIST, MOCK_PLAN_INFO);
 
     // Stub plan-detail.html so the navigation target can be verified without
     // the real detail page loading.
@@ -241,7 +243,7 @@ test.describe("plans.html — Plans List", () => {
   test("config button opens modal and exposes copy affordance", async ({ page }) => {
     await setupFailFast(page);
     await mockPlanRoute(page);
-    await setupTestInfoRoute(page, MOCK_PLAN_INFO);
+    await setupPlanStatusRoute(page, MOCK_PLAN_LIST, MOCK_PLAN_INFO);
     await setupCommonRoutes(page);
 
     await page.goto("/plans.html");
@@ -286,7 +288,7 @@ test.describe("plans.html — Plans List", () => {
         body: JSON.stringify(MOCK_PLAN_LIST),
       });
     });
-    await setupTestInfoRoute(page, MOCK_PLAN_INFO);
+    await setupPlanStatusRoute(page, MOCK_PLAN_LIST, MOCK_PLAN_INFO);
     await setupCommonRoutes(page);
 
     await page.goto("/plans.html");
@@ -359,7 +361,7 @@ test.describe("plans.html — My/Published view tabs (U5)", () => {
   }) => {
     await setupFailFast(page);
     const planRequests = await recordPlanRoute(page);
-    await setupTestInfoRoute(page, MOCK_PLAN_INFO);
+    await setupPlanStatusRoute(page, MOCK_PLAN_LIST, MOCK_PLAN_INFO);
     await setupCommonRoutes(page);
 
     await page.goto("/plans.html");
@@ -384,7 +386,7 @@ test.describe("plans.html — My/Published view tabs (U5)", () => {
   }) => {
     await setupFailFast(page);
     const planRequests = await recordPlanRoute(page);
-    await setupTestInfoRoute(page, MOCK_PLAN_INFO);
+    await setupPlanStatusRoute(page, MOCK_PLAN_LIST, MOCK_PLAN_INFO);
     await setupCommonRoutes(page);
 
     await page.goto("/plans.html?public=true");
@@ -408,7 +410,7 @@ test.describe("plans.html — My/Published view tabs (U5)", () => {
   }) => {
     await setupFailFast(page);
     const planRequests = await recordPlanRoute(page);
-    await setupTestInfoRoute(page, MOCK_PLAN_INFO);
+    await setupPlanStatusRoute(page, MOCK_PLAN_LIST, MOCK_PLAN_INFO);
     await setupCommonRoutes(page);
 
     await page.goto("/plans.html");
@@ -434,7 +436,7 @@ test.describe("plans.html — My/Published view tabs (U5)", () => {
   test("R6/R23: anonymous → My tab not rendered, Published shown and active", async ({ page }) => {
     await setupFailFast(page);
     const planRequests = await recordPlanRoute(page);
-    await setupTestInfoRoute(page, MOCK_PLAN_INFO);
+    await setupPlanStatusRoute(page, MOCK_PLAN_LIST, MOCK_PLAN_INFO);
     await setupCommonRoutes(page, { user: null });
 
     await page.goto("/plans.html");
@@ -464,7 +466,7 @@ test.describe("plans.html — My/Published view tabs (U5)", () => {
   }) => {
     await setupFailFast(page);
     const planRequests = await recordPlanRoute(page);
-    await setupTestInfoRoute(page, MOCK_PLAN_INFO);
+    await setupPlanStatusRoute(page, MOCK_PLAN_LIST, MOCK_PLAN_INFO);
     await setupCommonRoutes(page);
 
     await page.goto("/plans.html");
@@ -495,7 +497,7 @@ test.describe("plans.html — My/Published view tabs (U5)", () => {
   test("R2: search and sort still function after the tab wiring", async ({ page }) => {
     await setupFailFast(page);
     await recordPlanRoute(page);
-    await setupTestInfoRoute(page, MOCK_PLAN_INFO);
+    await setupPlanStatusRoute(page, MOCK_PLAN_LIST, MOCK_PLAN_INFO);
     await setupCommonRoutes(page);
 
     await page.goto("/plans.html");
@@ -520,7 +522,7 @@ test.describe("plans.html — My/Published view tabs (U5)", () => {
  * view. In production the Spring Security chain intercepts anonymous bare
  * /plans.html before this static shell loads; this suite still covers the
  * shell's anonymous fallback because Playwright serves static files directly.
- * The fallback canonicalises to ?public=true (so the URL is shareable and
+ * The fallback canonicalizes to ?public=true (so the URL is shareable and
  * detail links carry the param), and plan-detail links thread public=true so
  * anonymous click-through resolves (plan-detail.html is public ONLY with the
  * param). Authenticated users on a bare URL keep their My view untouched.
@@ -530,12 +532,12 @@ test.describe("plans.html — logged-out public browse (U3/U4)", () => {
     expectNoUnmockedCalls(page);
   });
 
-  test("U3: static-shell anonymous bare URL fallback canonicalises to ?public=true", async ({
+  test("U3: static-shell anonymous bare URL fallback canonicalizes to ?public=true", async ({
     page,
   }) => {
     await setupFailFast(page);
     await mockPlanRoute(page);
-    await setupTestInfoRoute(page, MOCK_PLAN_INFO);
+    await setupPlanStatusRoute(page, MOCK_PLAN_LIST, MOCK_PLAN_INFO);
     await setupCommonRoutes(page, { user: null });
 
     await page.goto("/plans.html");
@@ -550,7 +552,7 @@ test.describe("plans.html — logged-out public browse (U3/U4)", () => {
   }) => {
     await setupFailFast(page);
     await mockPlanRoute(page);
-    await setupTestInfoRoute(page, MOCK_PLAN_INFO);
+    await setupPlanStatusRoute(page, MOCK_PLAN_LIST, MOCK_PLAN_INFO);
     await setupCommonRoutes(page, { user: null });
 
     await page.goto("/plans.html?public=true");
@@ -559,10 +561,10 @@ test.describe("plans.html — logged-out public browse (U3/U4)", () => {
     expect(new URL(page.url()).searchParams.getAll("public")).toEqual(["true"]);
   });
 
-  test("U3: authenticated bare URL is NOT canonicalised (stays My)", async ({ page }) => {
+  test("U3: authenticated bare URL is NOT canonicalized (stays My)", async ({ page }) => {
     await setupFailFast(page);
     await mockPlanRoute(page);
-    await setupTestInfoRoute(page, MOCK_PLAN_INFO);
+    await setupPlanStatusRoute(page, MOCK_PLAN_LIST, MOCK_PLAN_INFO);
     await setupCommonRoutes(page);
 
     await page.goto("/plans.html");
@@ -576,7 +578,7 @@ test.describe("plans.html — logged-out public browse (U3/U4)", () => {
   test("U4: anonymous plan-detail link carries public=true (href + click)", async ({ page }) => {
     await setupFailFast(page);
     await mockPlanRoute(page);
-    await setupTestInfoRoute(page, MOCK_PLAN_INFO);
+    await setupPlanStatusRoute(page, MOCK_PLAN_LIST, MOCK_PLAN_INFO);
     await setupCommonRoutes(page, { user: null });
     // Stub the destination so the navigation target can be verified.
     await page.route("**/plan-detail.html*", (route) =>
@@ -605,7 +607,7 @@ test.describe("plans.html — logged-out public browse (U3/U4)", () => {
   test("U4: authenticated plan-detail link has no public param", async ({ page }) => {
     await setupFailFast(page);
     await mockPlanRoute(page);
-    await setupTestInfoRoute(page, MOCK_PLAN_INFO);
+    await setupPlanStatusRoute(page, MOCK_PLAN_LIST, MOCK_PLAN_INFO);
     await setupCommonRoutes(page);
 
     await page.goto("/plans.html");
@@ -641,7 +643,7 @@ test.describe("plans.html — runs strip relocated to logs.html", () => {
       });
     });
     await mockPlanRoute(page);
-    await setupTestInfoRoute(page, MOCK_PLAN_INFO);
+    await setupPlanStatusRoute(page, MOCK_PLAN_LIST, MOCK_PLAN_INFO);
     await setupCommonRoutes(page);
 
     await page.goto("/plans.html");
@@ -691,7 +693,7 @@ test.describe("plans.html — Schedule-test CTA + empty state (U8)", () => {
   }) => {
     await setupFailFast(page);
     await mockPlanRoute(page);
-    await setupTestInfoRoute(page, MOCK_PLAN_INFO);
+    await setupPlanStatusRoute(page, MOCK_PLAN_LIST, MOCK_PLAN_INFO);
     await setupCommonRoutes(page);
 
     await page.goto("/plans.html");
@@ -712,7 +714,7 @@ test.describe("plans.html — Schedule-test CTA + empty state (U8)", () => {
   test("R11: anonymous visitor still sees the Schedule-test CTA", async ({ page }) => {
     await setupFailFast(page);
     await mockPlanRoute(page);
-    await setupTestInfoRoute(page, MOCK_PLAN_INFO);
+    await setupPlanStatusRoute(page, MOCK_PLAN_LIST, MOCK_PLAN_INFO);
     await setupCommonRoutes(page, { user: null });
 
     await page.goto("/plans.html");
@@ -733,7 +735,7 @@ test.describe("plans.html — Schedule-test CTA + empty state (U8)", () => {
   }) => {
     await setupFailFast(page);
     await mockPlanRoute(page);
-    await setupTestInfoRoute(page, MOCK_PLAN_INFO);
+    await setupPlanStatusRoute(page, MOCK_PLAN_LIST, MOCK_PLAN_INFO);
     await setupCommonRoutes(page);
 
     await page.goto("/plans.html?public=true");
@@ -747,7 +749,7 @@ test.describe("plans.html — Schedule-test CTA + empty state (U8)", () => {
   }) => {
     await setupFailFast(page);
     await mockPlanRoute(page);
-    await setupTestInfoRoute(page, MOCK_PLAN_INFO);
+    await setupPlanStatusRoute(page, MOCK_PLAN_LIST, MOCK_PLAN_INFO);
     await setupCommonRoutes(page);
 
     await page.goto("/plans.html");
@@ -767,7 +769,7 @@ test.describe("plans.html — Schedule-test CTA + empty state (U8)", () => {
   test("R18: My empty → empty state offers a Schedule-test action", async ({ page }) => {
     await setupFailFast(page);
     await mockEmptyPlanRoute(page);
-    await setupTestInfoRoute(page, MOCK_PLAN_INFO);
+    await setupPlanStatusRoute(page, MOCK_PLAN_LIST, MOCK_PLAN_INFO);
     await setupCommonRoutes(page);
 
     await page.goto("/plans.html");
@@ -790,7 +792,7 @@ test.describe("plans.html — Schedule-test CTA + empty state (U8)", () => {
   }) => {
     await setupFailFast(page);
     await mockEmptyPlanRoute(page);
-    await setupTestInfoRoute(page, MOCK_PLAN_INFO);
+    await setupPlanStatusRoute(page, MOCK_PLAN_LIST, MOCK_PLAN_INFO);
     await setupCommonRoutes(page, { user: null });
 
     await page.goto("/plans.html");
@@ -823,7 +825,7 @@ test.describe("plans.html — narrow-viewport stacked CTA", () => {
   }) => {
     await setupFailFast(page);
     await mockPlanRoute(page);
-    await setupTestInfoRoute(page, MOCK_PLAN_INFO);
+    await setupPlanStatusRoute(page, MOCK_PLAN_LIST, MOCK_PLAN_INFO);
     await setupCommonRoutes(page);
 
     await page.setViewportSize({ width: 390, height: 844 });
@@ -875,7 +877,7 @@ test.describe("plans.html — Published help tooltip + terminology (U12)", () =>
   }) => {
     await setupFailFast(page);
     await recordPlanRoute(page);
-    await setupTestInfoRoute(page, MOCK_PLAN_INFO);
+    await setupPlanStatusRoute(page, MOCK_PLAN_LIST, MOCK_PLAN_INFO);
     await setupCommonRoutes(page);
 
     await page.goto("/plans.html");
@@ -902,7 +904,7 @@ test.describe("plans.html — Published help tooltip + terminology (U12)", () =>
   }) => {
     await setupFailFast(page);
     await recordPlanRoute(page);
-    await setupTestInfoRoute(page, MOCK_PLAN_INFO);
+    await setupPlanStatusRoute(page, MOCK_PLAN_LIST, MOCK_PLAN_INFO);
     await setupCommonRoutes(page);
 
     await page.goto("/plans.html");
@@ -926,7 +928,7 @@ test.describe("plans.html — Published help tooltip + terminology (U12)", () =>
   }) => {
     await setupFailFast(page);
     await recordPlanRoute(page);
-    await setupTestInfoRoute(page, MOCK_PLAN_INFO);
+    await setupPlanStatusRoute(page, MOCK_PLAN_LIST, MOCK_PLAN_INFO);
     await setupCommonRoutes(page, { user: null });
 
     await page.goto("/plans.html");
@@ -938,7 +940,7 @@ test.describe("plans.html — Published help tooltip + terminology (U12)", () =>
   test("R22: focusing the help icon reveals the descriptor tooltip", async ({ page }) => {
     await setupFailFast(page);
     await recordPlanRoute(page);
-    await setupTestInfoRoute(page, MOCK_PLAN_INFO);
+    await setupPlanStatusRoute(page, MOCK_PLAN_LIST, MOCK_PLAN_INFO);
     await setupCommonRoutes(page);
 
     await page.goto("/plans.html");
@@ -951,5 +953,355 @@ test.describe("plans.html — Published help tooltip + terminology (U12)", () =>
     const tip = page.locator("body > .oidf-tooltip[role='tooltip']");
     await expect(tip).toBeVisible();
     await expect(tip).toContainText("Published test plans are conformance");
+  });
+});
+
+/**
+ * Refuse the first /api/plan request and answer every later one with the full
+ * listing, recording each URL. `/api/plan` answers 400 for a filter it cannot
+ * use — a `variant.<name>` that is not a name — so a filtered listing is
+ * exactly where a failed fetch is reachable. Module scope, so the `if` stays
+ * out of the test body (`playwright/no-conditional-in-test`).
+ * @param {import('@playwright/test').Page} page
+ * @returns {Promise<string[]>} requested /api/plan URLs, in order
+ */
+async function recordRefusedThenOkPlanRoute(page) {
+  /** @type {string[]} */
+  const planRequests = [];
+  await page.route("**/api/plan*", (route) => {
+    planRequests.push(route.request().url());
+    if (planRequests.length === 1) {
+      return route.fulfill({
+        status: 400,
+        contentType: "application/json",
+        // `{"error": …}` is the shape TestPlanApi really sends.
+        body: JSON.stringify({ error: "'variant.bad name' is not a variant parameter name" }),
+      });
+    }
+    return route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify(MOCK_PLAN_LIST),
+    });
+  });
+  return planRequests;
+}
+
+/**
+ * Drill-down from the statistics charts. `plans.html` reads
+ * `family` / `plan` / `variant.<k>` / `cert` / `from` / `to` out of its query
+ * string and hands them to `<cts-plan-list>` as a property before the element
+ * upgrades, so the FIRST `/api/plan` request already carries them — the
+ * SERVER applies them, unlike the search box, which is client-side.
+ */
+test.describe("plans.html — drill-down filters", () => {
+  test.afterEach(async ({ page }) => {
+    expectNoUnmockedCalls(page);
+  });
+
+  test("the URL's filters go to the server, show as chips, and each chip removes its own", async ({
+    page,
+  }) => {
+    await setupFailFast(page);
+    const planRequests = await recordPlanRoute(page);
+    await setupPlanStatusRoute(page, MOCK_PLAN_LIST, MOCK_PLAN_INFO);
+    await setupCommonRoutes(page);
+
+    await page.goto(
+      "/plans.html?family=OIDCC&variant.client_auth_type=client_secret_basic" +
+        "&from=2026-05-01&to=2026-06-01",
+    );
+    await expect(page.locator(CARD).first()).toBeVisible();
+
+    const first = new URL(planRequests[0]);
+    expect(first.searchParams.get("family")).toBe("OIDCC");
+    expect(first.searchParams.get("variant.client_auth_type")).toBe("client_secret_basic");
+    expect(first.searchParams.get("from")).toBe("2026-05-01");
+    // Exclusive upper bound: the next period's start, not the last day.
+    expect(first.searchParams.get("to")).toBe("2026-06-01");
+    // One request, already filtered — no unfiltered paint to correct.
+    expect(planRequests).toHaveLength(1);
+
+    const filters = page.locator("[data-testid='plan-filters']");
+    await expect(filters.locator("cts-badge")).toHaveCount(3);
+    await expect(page.locator("[data-testid='plan-filter-family']")).toContainText("Family: OIDCC");
+    await expect(
+      page.locator("[data-testid='plan-filter-variant-client_auth_type']"),
+    ).toContainText("client_auth_type: client_secret_basic");
+    // `to` is exclusive, so the chip names the last day a plan could have
+    // started on — never the day the range excludes.
+    await expect(page.locator("[data-testid='plan-filter-from']")).toContainText(
+      "Started 1 May 2026 – 31 May 2026",
+    );
+
+    // The filters are the view's scope, so they survive a dataset switch.
+    await page.locator("cts-view-tabs a[data-view='published']").click();
+    await expect.poll(() => planRequests.length).toBe(2);
+    const published = new URL(planRequests[1]);
+    expect(published.searchParams.get("public")).toBe("true");
+    expect(published.searchParams.get("family")).toBe("OIDCC");
+    expect(published.searchParams.get("from")).toBe("2026-05-01");
+    await page.locator("cts-view-tabs a[data-view='my']").click();
+    await expect.poll(() => planRequests.length).toBe(3);
+
+    // Removing a chip goes back to the server without that one parameter.
+    await page.locator("[data-testid='plan-filter-family'] span[role='button']").click();
+    await expect.poll(() => planRequests.length).toBe(4);
+    const narrowed = new URL(planRequests[3]);
+    expect(narrowed.searchParams.get("family")).toBeNull();
+    expect(narrowed.searchParams.get("variant.client_auth_type")).toBe("client_secret_basic");
+    expect(narrowed.searchParams.get("from")).toBe("2026-05-01");
+    await expect(page).toHaveURL(
+      /\?variant\.client_auth_type=client_secret_basic&from=2026-05-01&to=2026-06-01$/,
+    );
+    await expect(filters.locator("cts-badge")).toHaveCount(2);
+
+    await page.locator("[data-testid='plan-filters-clear']").click();
+    await expect(page.locator("[data-testid='plan-filters']")).toHaveCount(0);
+    await expect(page).toHaveURL(/plans\.html$/);
+    const cleared = new URL(planRequests[4]);
+    expect(cleared.searchParams.get("from")).toBeNull();
+    expect(cleared.searchParams.get("variant.client_auth_type")).toBeNull();
+  });
+
+  test("a filter that matches nothing says so and offers a way back to everything", async ({
+    page,
+  }) => {
+    await setupFailFast(page);
+    await mockEmptyPlanRoute(page);
+    await setupPlanStatusRoute(page, MOCK_PLAN_LIST, MOCK_PLAN_INFO);
+    await setupCommonRoutes(page);
+
+    await page.goto("/plans.html?family=OID4VP&from=2026-05-01&to=2026-06-01");
+
+    const empty = page.locator(PLAN_EMPTY);
+    await expect(empty).toBeVisible();
+    await expect(empty).toContainText("No plans match these filters");
+    // A real link, so it works with the keyboard and the middle button.
+    const clear = empty.locator("a[href='plans.html']");
+    await expect(clear).toContainText("Clear filters");
+    // The chips stay put, so the reader can see what emptied the list.
+    await expect(page.locator("[data-testid='plan-filters'] cts-badge")).toHaveCount(2);
+  });
+
+  test("a listing the server refuses keeps its chips, and removing one asks again", async ({
+    page,
+  }) => {
+    await setupFailFast(page);
+    const planRequests = await recordRefusedThenOkPlanRoute(page);
+    await setupPlanStatusRoute(page, MOCK_PLAN_LIST, MOCK_PLAN_INFO);
+    await setupCommonRoutes(page);
+
+    await page.goto(
+      "/plans.html?family=OIDCC&plan=oidcc-basic-certification-test-plan" +
+        "&cert=OpenID+Connect+Basic+OP",
+    );
+
+    const alert = page.locator("#plansListing cts-alert[variant='danger']");
+    // The server says which parameter it could not use; the status code alone
+    // would leave the reader guessing which chip is at fault.
+    await expect(alert).toContainText("Failed to load test plans:");
+    await expect(alert).toContainText("'variant.bad name' is not a variant parameter name");
+    await expect(page.locator(CARD)).toHaveCount(0);
+
+    // A filter is what can CAUSE the failure, so hiding the chips would leave
+    // the reader an error with no way to see what was asked for — let alone
+    // clear it.
+    const filters = page.locator("[data-testid='plan-filters']");
+    await expect(filters.locator("cts-badge")).toHaveCount(3);
+    await expect(page.locator("[data-testid='plan-filter-family']")).toContainText("Family: OIDCC");
+    await expect(page.locator("[data-testid='plan-filter-plan']")).toContainText(
+      "Plan: oidcc-basic-certification-test-plan",
+    );
+    await expect(page.locator("[data-testid='plan-filter-cert']")).toContainText(
+      "Certification profile: OpenID Connect Basic OP",
+    );
+
+    // Removing one is the way out: the request goes again without it and the
+    // listing replaces the alert.
+    await page.locator("[data-testid='plan-filter-cert'] span[role='button']").click();
+    await expect.poll(() => planRequests.length).toBe(2);
+    const retried = new URL(planRequests[1]);
+    expect(retried.searchParams.get("cert")).toBeNull();
+    expect(retried.searchParams.get("family")).toBe("OIDCC");
+    expect(retried.searchParams.get("plan")).toBe("oidcc-basic-certification-test-plan");
+    await expect(page.locator(CARD).first()).toBeVisible();
+    await expect(alert).toHaveCount(0);
+    await expect(filters.locator("cts-badge")).toHaveCount(2);
+  });
+});
+
+/**
+ * `/api/plan?length=1000` is the backend's hard cap
+ * (`PaginationRequest.setLength`). When there is a next page beyond it, the
+ * server's `recordsTotal` is a SYNTHETIC start+length+1
+ * (`PaginationRequest.getSliceResponse`) — one row more than the 1000-row
+ * page it actually returned — which is the only signal the listing has that
+ * it is not showing everything.
+ */
+test.describe("plans.html — truncated listing (1000-plan cap)", () => {
+  test.afterEach(async ({ page }) => {
+    expectNoUnmockedCalls(page);
+  });
+
+  test("the 1000-plan cap surfaces a notice above the list and a '+' footer count", async ({
+    page,
+  }) => {
+    await setupFailFast(page);
+    // 1001 rows: cts-plan-list always requests length=1000, so
+    // wrapDataTablesResponse's slice returns exactly 1000 of them while its
+    // recordsTotal reports the full array length — reproducing the server's
+    // synthetic "one past the cap" total without hand-building the envelope.
+    const rows = Array.from({ length: 1001 }, (_, i) => ({
+      _id: `plan-${String(i).padStart(4, "0")}`,
+      planName: `plan-${String(i).padStart(4, "0")}-name`,
+      description: "",
+      variant: {},
+      started: new Date(Date.now() - i * 1000).toISOString(),
+      modules: [],
+      config: {},
+      publish: null,
+      immutable: false,
+    }));
+    await page.route("**/api/plan*", (route) => {
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(wrapDataTablesResponse(rows, route.request().url())),
+      });
+    });
+    await setupCommonRoutes(page);
+
+    await page.goto("/plans.html");
+
+    const notice = page.locator("[data-testid='plan-list-truncated']");
+    await expect(notice).toBeVisible();
+    await expect(notice).toContainText(
+      "Showing the newest 1,000 matching plans — narrow the filters or the date range",
+    );
+
+    const showMore = page.locator("[data-testid='plan-list-show-more']");
+    await expect(showMore).toContainText("Show more (25 of 1,000+)");
+  });
+
+  /**
+   * Serve `count` plans sorted by `started` per the request's `order` param,
+   * paged by wrapDataTablesResponse (so over 1000 reads as truncated).
+   *
+   * @param {import('@playwright/test').Page} page
+   * @param {number} count - How many plans exist server-side.
+   * @param {number} [firstDelayMs] - Hold the first response this long, so a
+   *   test can act while it is in flight.
+   * @returns {Promise<string[]>} requested /api/plan listing URLs, in order
+   */
+  async function setupSortedPlanRoute(page, count, firstDelayMs = 0) {
+    const now = Date.now();
+    const rows = Array.from({ length: count }, (_, i) => ({
+      _id: `plan-${String(i).padStart(4, "0")}`,
+      planName: `plan-${String(i).padStart(4, "0")}-name`,
+      description: "",
+      variant: {},
+      // plan-0000 is the newest, plan-<count-1> the oldest
+      started: new Date(now - i * 1000).toISOString(),
+      modules: [],
+      config: {},
+      publish: null,
+      immutable: false,
+    }));
+    /** @type {string[]} */
+    const planRequests = [];
+    await page.route("**/api/plan?*", async (route) => {
+      const url = route.request().url();
+      planRequests.push(url);
+      if (planRequests.length === 1 && firstDelayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, firstDelayMs));
+      }
+      const sorted = rows.slice();
+      if (new URL(url).searchParams.get("order") === "started,asc") sorted.reverse();
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(wrapDataTablesResponse(sorted, url)),
+      });
+    });
+    return planRequests;
+  }
+
+  const firstPlanName = (/** @type {import('@playwright/test').Page} */ page) =>
+    page.locator(CARD).first().locator(".cts-plan-card-name");
+
+  test("Started (oldest) on a truncated listing refetches the oldest plans, and back again", async ({
+    page,
+  }) => {
+    await setupFailFast(page);
+    const planRequests = await setupSortedPlanRoute(page, 1001);
+    await setupCommonRoutes(page);
+
+    await page.goto("/plans.html");
+    await expect(firstPlanName(page)).toHaveText("plan-0000-name");
+    expect(planRequests).toHaveLength(1);
+    expect(new URL(planRequests[0]).searchParams.get("order")).toBe("started,desc");
+
+    const sortSelect = page.locator("#plansListing .cts-plan-list-sort select");
+    await sortSelect.selectOption("started-asc");
+    // plan-1000 is only in the oldest window, never in the newest 1000
+    await expect(firstPlanName(page)).toHaveText("plan-1000-name");
+    expect(planRequests).toHaveLength(2);
+    expect(new URL(planRequests[1]).searchParams.get("order")).toBe("started,asc");
+    await expect(page.locator("[data-testid='plan-list-truncated']")).toContainText(
+      "Showing the oldest 1,000 matching plans",
+    );
+
+    await sortSelect.selectOption("started-desc");
+    await expect(firstPlanName(page)).toHaveText("plan-0000-name");
+    expect(planRequests).toHaveLength(3);
+    expect(new URL(planRequests[2]).searchParams.get("order")).toBe("started,desc");
+  });
+
+  test("Started (oldest) chosen while the first fetch is in flight still gets the oldest plans", async ({
+    page,
+  }) => {
+    await setupFailFast(page);
+    const planRequests = await setupSortedPlanRoute(page, 1001, 1000);
+    await setupCommonRoutes(page);
+
+    await page.goto("/plans.html");
+    // Wait for the listing request to be issued (the component has read the
+    // default sort) before changing the sort while the response is held.
+    await expect.poll(() => planRequests.length).toBe(1);
+    await page.locator("#plansListing .cts-plan-list-sort select").selectOption("started-asc");
+
+    await expect(firstPlanName(page)).toHaveText("plan-1000-name");
+    expect(planRequests).toHaveLength(2);
+    expect(new URL(planRequests[1]).searchParams.get("order")).toBe("started,asc");
+    await expect(page.locator("[data-testid='plan-list-truncated']")).toContainText(
+      "Showing the oldest 1,000 matching plans",
+    );
+  });
+
+  test("a listing under the cap re-sorts client-side without refetching", async ({ page }) => {
+    await setupFailFast(page);
+    const planRequests = await setupSortedPlanRoute(page, 5);
+    await setupCommonRoutes(page);
+
+    await page.goto("/plans.html");
+    await expect(firstPlanName(page)).toHaveText("plan-0000-name");
+
+    await page.locator("#plansListing .cts-plan-list-sort select").selectOption("started-asc");
+    await expect(firstPlanName(page)).toHaveText("plan-0004-name");
+    expect(planRequests).toHaveLength(1);
+  });
+
+  test("a normal listing under the cap shows no truncation notice", async ({ page }) => {
+    await setupFailFast(page);
+    await mockPlanRoute(page);
+    await setupPlanStatusRoute(page, MOCK_PLAN_LIST, MOCK_PLAN_INFO);
+    await setupCommonRoutes(page);
+
+    await page.goto("/plans.html");
+    await expect(page.locator(CARD).first()).toBeVisible();
+
+    await expect(page.locator("[data-testid='plan-list-truncated']")).toHaveCount(0);
+    await expect(page.locator("[data-testid='plan-list-show-more']")).toHaveCount(0);
   });
 });

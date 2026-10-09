@@ -83,7 +83,7 @@ if [ "${OFFLINE}" -eq 0 ]; then
         echo "ERROR: could not reach ${BASE_URL}/v3/api-docs." >&2
         echo "  Start the dev Spring server first:" >&2
         echo "    mvn spring-boot:run -Dspring-boot.run.profiles=dev" >&2
-        echo "  See CLAUDE.md 'Dev loop'." >&2
+        echo "  See AGENTS.md 'Dev loop'." >&2
         rm -f "${OPENAPI_FILE}.tmp"
         exit 1
     fi
@@ -186,7 +186,9 @@ HEADER
     done
 } >"${OUTPUT_FILE}.tmp"
 
-$NPX prettier --parser typescript "${OUTPUT_FILE}.tmp" >"${OUTPUT_FILE}"
+# --config pinned: in --check mode the output lives under /tmp, where prettier
+# would find no config and wrap at 80 columns instead of the frontend's 100.
+$NPX prettier --config "${FRONTEND_DIR}/.prettierrc.json" --parser typescript "${OUTPUT_FILE}.tmp" >"${OUTPUT_FILE}"
 rm -f "${OUTPUT_FILE}.tmp"
 
 if [ "${CHECK}" -eq 1 ]; then

@@ -41,7 +41,7 @@ const STYLE_TEXT = css`
   }
   /* The cts-badge carries the affordance ring (interactive), so the link
  * itself stays underline-free — the pill silhouette is what reads as
- * clickable (CLAUDE.md Badges affordance rule). Keyboard focus still needs a
+ * clickable (static/AGENTS.md Badges affordance rule). Keyboard focus still needs a
  * visible ring, so surface the standard focus token on focus-visible. */
   .runStrip-link:focus-visible {
     outline: none;
@@ -206,7 +206,7 @@ class CtsRunStatusStrip extends LitElement {
     const seq = ++this._fetchSeq;
     this._status = "loading";
     try {
-      const response = await fetch("/api/log?start=0&length=1000");
+      const response = await fetch("/api/log?start=0&length=1000&order=started,desc");
       if (seq !== this._fetchSeq) return;
       if (!response.ok) {
         console.warn(`[cts-run-status-strip] /api/log responded ${response.status}`);

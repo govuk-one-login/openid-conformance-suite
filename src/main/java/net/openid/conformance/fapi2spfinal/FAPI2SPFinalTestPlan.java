@@ -47,6 +47,8 @@ public class FAPI2SPFinalTestPlan implements TestPlan {
 		modules.remove(FAPI2SPFinalAustraliaConnectIdRequestObjectWithExpOver10Fails.class);
 		modules.remove(FAPI2SPFinalEnsureRequestObjectWithNbfOver60Fails.class);
 		modules.remove(FAPI2SPFinalAustraliaConnectIdEnsureRequestObjectWithNbfOver15Fails.class);
+		modules.remove(FAPI2SPFinalKsaEnsureRequestObjectWithExpOver10Fails.class);
+		modules.remove(FAPI2SPFinalKsaEnsureRequestObjectWithNbfOver10Fails.class);
 		modules.remove(FAPI2SPFinalEnsureRequestObjectWithNbf8SecondsInTheFutureIsAccepted.class);
 		modules.remove(FAPI2SPFinalEnsureSignedRequestObjectWithRS256Fails.class);
 		modules.remove(FAPI2SPFinalEnsureRequestObjectSignatureAlgorithmIsNotNone.class);
@@ -87,7 +89,6 @@ public class FAPI2SPFinalTestPlan implements TestPlan {
 		String profile = v.get("fapi_profile");
 		String clientAuth = v.get("client_auth_type");
 		String senderConstrain = v.get("sender_constrain");
-		boolean privateKey = clientAuth.equals("private_key_jwt");
 		String clientType = v.get("openid");
 		boolean openid = clientType.equals("openid_connect");
 
@@ -103,14 +104,8 @@ public class FAPI2SPFinalTestPlan implements TestPlan {
 			case "fapi_client_credentials_grant":
 				certProfile += "Client Credentials Grant ";
 				break;
-			case "openbanking_uk":
-				return List.of("FAPI2SP OP UK-OB");
 			case "consumerdataright_au":
-				if (!privateKey) {
-					throw new RuntimeException("Invalid configuration for %s: Only private_key_jwt is used for AU-CDR".formatted(
-						MethodHandles.lookup().lookupClass().getSimpleName()));
-				}
-				return List.of("FAPI2SP OP AU-CDR");
+				throw new RuntimeException("AU-CDR requires JARM and signed request objects, please use the FAPI2 Message Signing test plan.");
 			case "openbanking_brazil":
 				return List.of( "FAPI2SP OP BR-OF");
 			case "connectid_au":
@@ -118,6 +113,8 @@ public class FAPI2SPFinalTestPlan implements TestPlan {
 					MethodHandles.lookup().lookupClass().getSimpleName()));
 			case "cbuae":
 				throw new RuntimeException("CBUAE profile requires the usage of JAR, please use the message signing test plan.");
+			case "openbanking_chile":
+				throw new RuntimeException("Chile profile requires the usage of JAR, please use the message signing test plan.");
 			case "ksa":
 				throw new RuntimeException("KSA profile requires the usage of JAR, please use the message signing test plan.");
 			default:
@@ -149,6 +146,12 @@ public class FAPI2SPFinalTestPlan implements TestPlan {
 					senderConstrain, MethodHandles.lookup().lookupClass().getSimpleName()));
 		}
 		profiles.add(certProfile);
+
+		// this plan runs the grant management modules when the variant is enabled, so the generated
+		// names have to record that they were part of the run
+		if ("enabled".equals(v.get("grant_management"))) {
+			profiles.add("FAPI2SP OP GM");
+		}
 		return profiles;
 	}
 }

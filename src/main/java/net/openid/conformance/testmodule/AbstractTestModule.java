@@ -6,12 +6,13 @@ import com.google.common.collect.ImmutableMap;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
-import com.nimbusds.jose.crypto.bc.BouncyCastleProviderSingleton;
+import net.openid.conformance.util.BrainpoolSignatureProvider;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.servlet.http.HttpSession;
 import net.openid.conformance.condition.Condition;
 import net.openid.conformance.condition.ConditionError;
+import net.openid.conformance.condition.common.UnexpectedHttpRequestReceived;
 import net.openid.conformance.frontchannel.BrowserControl;
 import net.openid.conformance.info.ImageService;
 import net.openid.conformance.info.TestInfoService;
@@ -21,6 +22,7 @@ import net.openid.conformance.runner.TestStatusWaiterService;
 import net.openid.conformance.sequence.AbstractConditionSequence;
 import net.openid.conformance.sequence.ConditionSequence;
 import net.openid.conformance.sequence.SkippedCondition;
+import net.openid.conformance.settings.ServerSettingsReader;
 import org.apache.commons.lang3.tuple.Pair;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -28,7 +30,6 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 
 import java.lang.reflect.InvocationTargetException;
-import java.security.Security;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -45,15 +46,8 @@ public abstract class AbstractTestModule implements TestModule, DataUtils {
 	public static final boolean LOG_FINAL_ENV = Boolean.parseBoolean(System.getProperty("net.openid.conformance.testModules.logFinalEnv", "true"));
 
 	static {
-		ensureBCSecurityProviderIsPresent();
-	}
-
-	private static void ensureBCSecurityProviderIsPresent() {
-
-		boolean bcProviderPresent = Arrays.stream(Security.getProviders()).anyMatch(sp -> "BC".equals(sp.getName()));
-		if (!bcProviderPresent) {
-			Security.addProvider(BouncyCastleProviderSingleton.getInstance());
-		}
+		// registers BouncyCastle and the brainpool delegating provider
+		BrainpoolSignatureProvider.ensureInstalled();
 	}
 
 	private String id = null; // unique identifier for the test, set from the outside
@@ -82,6 +76,9 @@ public abstract class AbstractTestModule implements TestModule, DataUtils {
 	// guard against the very first CREATED transition that fires inside setProperties (line 129),
 	// which happens before TestRunner.setTestStatusWaiterService() has had a chance to inject this.
 	private TestStatusWaiterService testStatusWaiterService;
+
+	// Plain field, wired by TestRunner like testStatusWaiterService.
+	private ServerSettingsReader serverSettingsReader;
 
 	private Supplier<String> testNameSupplier = Suppliers.memoize(() -> getClass().getDeclaredAnnotation(PublishTestModule.class).testName());
 
@@ -147,6 +144,19 @@ public abstract class AbstractTestModule implements TestModule, DataUtils {
 	@Override
 	public void setTestStatusWaiterService(TestStatusWaiterService service) {
 		this.testStatusWaiterService = service;
+	}
+
+	@Override
+	public void setServerSettingsReader(ServerSettingsReader reader) {
+		this.serverSettingsReader = reader;
+	}
+
+	/**
+	 * The admin-configured server settings. They hold the suite operator's secrets: see
+	 * {@link net.openid.conformance.settings.CMFChileDirectorySettings} for what must not reach the test log.
+	 */
+	protected ServerSettingsReader getServerSettingsReader() {
+		return serverSettingsReader;
 	}
 
 	@Override
@@ -773,13 +783,14 @@ public abstract class AbstractTestModule implements TestModule, DataUtils {
 			// whilst or after we tidy up.
 			getTestExecutionManager().cancelAllBackgroundTasksExceptFinalisation();
 
-			if (getResult() == Result.UNKNOWN) {
-				List<?> filledPlaceholders = imageService.getFilledPlaceholders(getId(), true);
-				if (filledPlaceholders.size() > 0) {
-					// This is only necessary for placeholders filled by browsercontrol; for images uploaded by the
-					// user we set the status to review when the image is uploaded
+			Result resultSoFar = getResult();
+			if (resultSoFar == Result.UNKNOWN || resultSoFar == Result.WARNING) {
+				// This is only necessary for placeholders filled by browsercontrol; for images uploaded by the
+				// user we set the status to review when the image is uploaded. Warnings do not change that an
+				// image needs looking at, so REVIEW replaces WARNING as it does when the user uploads one.
+				if (!imageService.getFilledPlaceholders(getId(), true).isEmpty()) {
 					fireTestReviewNeeded();
-				} else {
+				} else if (resultSoFar == Result.UNKNOWN) {
 					fireTestSuccess();
 				}
 			}
@@ -864,13 +875,32 @@ public abstract class AbstractTestModule implements TestModule, DataUtils {
 		testInfo.updateTestResult(getId(), getResult());
 	}
 
+	/**
+	 * Records the FAILED result of a stop-on-failure condition whose exception the module
+	 * catches, to answer the client with an error response and keep the test running instead of
+	 * letting the exception end the test via {@link #handleException}. The condition has
+	 * already logged its failure; the result is what the exception would have carried. Returns
+	 * the condition failure, e.g. for the description of the error response. Anything that is
+	 * not a condition failure - a pre- or post-environment error, an exception from the
+	 * framework - is rethrown, since it is a defect of the test rather than of the client.
+	 */
+	protected ConditionError recordConditionFailure(TestFailureException e) {
+		if (!(e.getCause() instanceof ConditionError conditionError) || conditionError.isPreOrPostError()) {
+			throw e;
+		}
+		updateResultFromConditionFailure(Condition.ConditionResult.FAILURE);
+		return conditionError;
+	}
+
 	private void updateResultFromConditionFailure(Condition.ConditionResult onFail) {
 		switch (onFail) {
 			case FAILURE:
 				setResult(Result.FAILED);
 				break;
 			case WARNING:
-				if (getResult() != Result.FAILED) {
+				// REVIEW outranks WARNING whichever is written first: an image that has not been looked
+				// at still needs looking at, however many warnings the test also logs
+				if (getResult() != Result.FAILED && getResult() != Result.REVIEW) {
 					setResult(Result.WARNING);
 				}
 				break;
@@ -893,6 +923,16 @@ public abstract class AbstractTestModule implements TestModule, DataUtils {
 		}
 	}
 
+	/**
+	 * Atomically changes the test status from {@link Status#WAITING} to
+	 * {@link Status#RUNNING}. The method returns {@code false} and releases the
+	 * test lock when another thread changed the status before the lock was
+	 * acquired.
+	 */
+	protected boolean setStatusRunningIfWaiting() {
+		return setStatusInternal(Status.RUNNING, Status.WAITING);
+	}
+
 	/*
 	 * Test status state machine:
 	 *
@@ -906,6 +946,10 @@ public abstract class AbstractTestModule implements TestModule, DataUtils {
 	 *
 	 */
 	private void setStatusInternal(Status newStatus) {
+		setStatusInternal(newStatus, null);
+	}
+
+	private boolean setStatusInternal(Status newStatus, Status expectedOldStatus) {
 		try {
 			final boolean hadLockOnEntry = env.getLock().isHeldByCurrentThread();
 
@@ -917,6 +961,12 @@ public abstract class AbstractTestModule implements TestModule, DataUtils {
 				logger.info(getId() + ": setStatus(" + newStatus.toString() + "): lock acquired, current status = " + getStatus().toString());
 			}
 			Status oldStatus = getStatus(); // must be after lock is taken
+			if (expectedOldStatus != null && oldStatus != expectedOldStatus) {
+				if (!hadLockOnEntry) {
+					clearLock();
+				}
+				return false;
+			}
 
 			if (newStatus == Status.RUNNING) {
 				if (hadLockOnEntry) {
@@ -1003,6 +1053,16 @@ public abstract class AbstractTestModule implements TestModule, DataUtils {
 				performFinalCleanup();
 			}
 
+			if (Status.INTERRUPTED.equals(newStatus)
+				&& (Result.WARNING.equals(getResult()) || Result.REVIEW.equals(getResult()))) {
+				// WARNING and REVIEW are written while the test is still running and only become a
+				// verdict once the test runs to completion. A test stopped before that has no verdict:
+				// leaving the interim value would report it as passed with warnings, so it is reset
+				// before INTERRUPTED becomes visible. FAILED stays, as it is the verdict of a test that
+				// stopped on a failure.
+				setResult(Result.UNKNOWN);
+			}
+
 			if (Status.FINISHED.equals(newStatus) && getResult() == Result.UNKNOWN) {
 				throw new TestFailureException(getId(), "Illegal test state; tried to move from " + oldStatus + " -> " + newStatus + " but 'result' is UNKNOWN");
 			}
@@ -1032,6 +1092,7 @@ public abstract class AbstractTestModule implements TestModule, DataUtils {
 				// test status until after it's been updated, etc.
 				clearLock();
 			}
+			return true;
 		} catch (Exception | Error e) {
 			// It's really best if we don't exit with the lock held, ensuring any other threads trying to take the
 			// lock won't end up blocked forever.
@@ -1297,12 +1358,12 @@ public abstract class AbstractTestModule implements TestModule, DataUtils {
 
 	@Override
 	public Object handleHttp(String path, HttpServletRequest req, HttpServletResponse res, HttpSession session, JsonObject requestParts) {
-		throw new TestFailureException(getId(), "Got an HTTP request to '"+path+"' that wasn't expected");
+		return unexpectedHttpRequest(path, requestParts);
 	}
 
 	@Override
 	public Object handleHttpMtls(String path, HttpServletRequest req, HttpServletResponse res, HttpSession session, JsonObject requestParts) {
-		throw new TestFailureException(getId(), "Got an HTTP request to '"+path+"' that wasn't expected");
+		return unexpectedHttpRequest(path, requestParts);
 	}
 
 	@Override
@@ -1312,7 +1373,43 @@ public abstract class AbstractTestModule implements TestModule, DataUtils {
 			// (as at least one existing client, the one we use in the client_test oidcc tests, queries the oauth location first)
 			return new ResponseEntity<>(Map.of("error", "this test doesn't support the path '" + path + "'"), HttpStatus.NOT_FOUND);
 		}
-		throw new TestFailureException(getId(), "Got an HTTP request to '"+path+"' that wasn't expected");
+		return unexpectedHttpRequest(path, requestParts);
+	}
+
+	/**
+	 * Called when an HTTP request arrives for a path neither the test module nor any of its
+	 * parent classes serve. The request is reported as a FAILURE (via a condition, so it shows
+	 * in the test log and result) and answered with a 404, and the test continues - a stray
+	 * request (e.g. a wallet probing sub-paths of the request_uri) must not interrupt a test
+	 * that is still waiting for the real interaction.
+	 */
+	protected Object unexpectedHttpRequest(String path, JsonObject requestParts) {
+		// the http request arrives on its own thread without the test lock, so take it while
+		// the condition runs, as request handlers do
+		setStatus(Status.RUNNING);
+		Object response = reportUnexpectedHttpRequest(path, requestParts);
+		setStatus(Status.WAITING);
+
+		return response;
+	}
+
+	/**
+	 * Grades and answers an HTTP request the test does not serve, without touching the test
+	 * status. For request handlers that already hold the test lock in RUNNING state and fall
+	 * through to this case; {@link #unexpectedHttpRequest} wraps it for the lock-free path.
+	 */
+	protected ResponseEntity<?> reportUnexpectedHttpRequest(String path, JsonObject requestParts) {
+		JsonObject unexpected = new JsonObject();
+		unexpected.addProperty("path", path);
+		if (requestParts != null && requestParts.has("method")) {
+			unexpected.add("method", requestParts.get("method"));
+		}
+
+		env.putObject(UnexpectedHttpRequestReceived.ENV_KEY, unexpected);
+		callAndContinueOnFailure(UnexpectedHttpRequestReceived.class, Condition.ConditionResult.FAILURE);
+		env.removeObject(UnexpectedHttpRequestReceived.ENV_KEY);
+
+		return new ResponseEntity<>(Map.of("error", "The test does not serve the path '" + path + "'"), HttpStatus.NOT_FOUND);
 	}
 
 	@Override

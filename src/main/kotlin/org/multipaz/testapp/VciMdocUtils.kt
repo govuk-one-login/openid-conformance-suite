@@ -29,10 +29,17 @@ object VciMdocUtils {
 	 *
 	 * @param devicePublicKeyJwk The device public key from the proof, as a JWK JSON string. Can be null for credentials without holder binding.
 	 * @param docType The mdoc document type (e.g., "eu.europa.ec.eudi.pid.1")
-	 * @param issuerSigningJwk Optional custom issuer signing key (JWK JSON string). If null, uses default test key.
+	 * @param issuerSigningJwk Optional custom issuer signing key (JWK JSON string), used only by unit
+	 *   tests that need a specific chain (e.g. the VICAL fixtures). Production callers pass null, so
+	 *   that every mdoc the suite issues is signed by [TestKeysAndCerts.documentSignerKey] and can be
+	 *   validated against the suite's mdoc IACA root.
 	 * @param statusListUri Optional Token Status List URI to embed in the MSO (with statusListIndex). Used by
 	 *   tests to exercise the status-reference checks; null (the default) means no status reference is included.
 	 * @param statusListIndex Optional Token Status List index to embed in the MSO (with statusListUri).
+	 * @param identifierListUri Optional identifier list URI to embed in the MSO's status element as
+	 *   the identifier_list mechanism of ISO/IEC 18013-5 12.3.6.4 (with [identifierListId]). The two
+	 *   mechanisms are mutually exclusive; the identifier list wins if both are given.
+	 * @param identifierListId Optional Identifier naming this MSO in that identifier list.
 	 * @return Base64URL-encoded IssuerSigned CBOR structure
 	 */
 	@JvmStatic
@@ -43,7 +50,9 @@ object VciMdocUtils {
 		issuerSigningJwk: String?,
 		signedAtEpochSeconds: Long? = null,
 		statusListUri: String? = null,
-		statusListIndex: Long? = null
+		statusListIndex: Long? = null,
+		identifierListUri: String? = null,
+		identifierListId: ByteArray? = null
 	): String {
 		// Parse device public key from JWK (if provided)
 		val devicePublicKey: EcPublicKey? = if (devicePublicKeyJwk != null) {
@@ -102,7 +111,12 @@ object VciMdocUtils {
 			)
 		}
 		val valueDigests = runBlocking { issuerNamespaces.getValueDigests(Algorithm.SHA256) }
-		val revocationStatus = if (statusListUri != null && statusListIndex != null) {
+		// ISO/IEC 18013-5 12.3.6.2: the MSO's status element carries either the identifier_list or
+		// the status_list reference to the MSO revocation list.
+		val revocationStatus = if (identifierListUri != null && identifierListId != null) {
+			org.multipaz.revocation.RevocationStatus.IdentifierList(
+				ByteString(identifierListId), identifierListUri, null)
+		} else if (statusListUri != null && statusListIndex != null) {
 			org.multipaz.revocation.RevocationStatus.StatusList(statusListIndex.toInt(), statusListUri, null)
 		} else {
 			null
@@ -185,13 +199,21 @@ object VciMdocUtils {
 		out.toByteArray()
 	}
 
-	private fun subjectCountry(cert: X509Cert): String? {
+	// Both ISO/IEC 18013-5 13.4.6 and ISO/IEC TS 23220-2 6.3.2.2 anchor the age elements at the
+	// MSO validFrom; validFrom is signedAt, which "now" approximates to well within a day.
+	private fun ageAt(birthDate: java.time.LocalDate, instant: Instant): Int =
+		java.time.Period.between(
+			birthDate,
+			java.time.LocalDate.ofInstant(java.time.Instant.ofEpochSecond(instant.epochSeconds), java.time.ZoneOffset.UTC)
+		).years
+
+	internal fun subjectCountry(cert: X509Cert): String? {
 		val holder = org.bouncycastle.cert.X509CertificateHolder(cert.encoded.toByteArray())
 		val rdns = holder.subject.getRDNs(org.bouncycastle.asn1.x500.style.BCStyle.C)
 		return if (rdns.isEmpty()) null else org.bouncycastle.asn1.x500.style.IETFUtils.valueToString(rdns[0].first.value)
 	}
 
-	private fun buildIssuerNamespacesForDocType(
+	internal fun buildIssuerNamespacesForDocType(
 		docType: String,
 		now: Instant,
 		validUntil: Instant,
@@ -226,16 +248,45 @@ object VciMdocUtils {
 				}
 			}
 			"eu.europa.ec.eudi.pid.1" -> {
-				// EU Personal ID
+				// EU PID. The attributes are those of the PID Rulebook section 3.1.2: the mandatory
+				// ones of sections 2.2 and 2.4, plus the optional administrative validity dates.
 				addNamespace("eu.europa.ec.eudi.pid.1") {
 					addDataElement("family_name", Tstr("Dupont"))
 					addDataElement("given_name", Tstr("Jean"))
 					addDataElement("birth_date", Tagged(Tagged.FULL_DATE_STRING, Tstr("1980-05-23")))
-					addDataElement("age_in_years", Uint(44u))
+					addDataElement("place_of_birth", buildCborMap {
+						put("country", Tstr("FR"))
+						put("locality", Tstr("Paris"))
+					})
+					addDataElement("nationality", buildCborArray {
+						add(Tstr("FR"))
+					})
+					addDataElement("portrait", Bstr(portraitJpeg))
 					addDataElement("issuance_date", Tagged(Tagged.FULL_DATE_STRING, Tstr(now.toString().substring(0, 10))))
 					addDataElement("expiry_date", Tagged(Tagged.FULL_DATE_STRING, Tstr(validUntil.toString().substring(0, 10))))
 					addDataElement("issuing_authority", Tstr("OpenID Foundation Conformance Suite"))
 					addDataElement("issuing_country", Tstr(issuingCountry))
+				}
+			}
+			"org.iso.23220.photoid.1" -> {
+				// Photo ID (ISO/IEC TS 23220-4 Annex C). The element identifiers are those of
+				// ISO/IEC TS 23220-2 ed.2, which dropped the "_unicode" suffixes of the previous
+				// edition. These are the elements Annex C Table 1 marks as mandatory.
+				// 23220-2 says the age elements are calculated from the date picked for birth_date.
+				val birthDate = java.time.LocalDate.of(1985, 3, 15)
+				addNamespace("org.iso.23220.1") {
+					addDataElement("family_name", Tstr("Mustermann"))
+					addDataElement("given_name", Tstr("Erika"))
+					addDataElement("birth_date", Tagged(Tagged.FULL_DATE_STRING, Tstr(birthDate.toString())))
+					addDataElement("portrait", Bstr(portraitJpeg))
+					addDataElement("issue_date", Tagged(Tagged.FULL_DATE_STRING, Tstr(now.toString().substring(0, 10))))
+					addDataElement("expiry_date", Tagged(Tagged.FULL_DATE_STRING, Tstr(validUntil.toString().substring(0, 10))))
+					addDataElement("issuing_authority", Tstr("OpenID Foundation"))
+					addDataElement("issuing_country", Tstr(issuingCountry))
+					addDataElement("age_over_18", Simple.TRUE)
+					// Annex C Table 1 marks these "R" (recommended)
+					addDataElement("age_in_years", Uint(ageAt(birthDate, now).toULong()))
+					addDataElement("age_birth_year", Uint(birthDate.year.toULong()))
 				}
 			}
 			"net.openid.examples.certification.1.mdoc" -> {

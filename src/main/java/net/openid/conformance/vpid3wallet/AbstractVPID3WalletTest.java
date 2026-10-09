@@ -490,7 +490,9 @@ public abstract class AbstractVPID3WalletTest extends AbstractRedirectServerTest
 				break;
 			case DIRECT_POST_JWT:
 			case DC_API_JWT:
-				callAndStopOnFailure(ValidateAuthResponseContainsOnlyResponse.class, "OID4VP-ID3-7.3");
+				// a failure - but the 'response' parameter is still there to process, so the
+				// test can continue and check the rest of the response
+				callAndContinueOnFailure(ValidateAuthResponseContainsOnlyResponse.class, ConditionResult.FAILURE, "OID4VP-ID3-7.3");
 				// currently only supports encrypted-not-signed as used by mdl
 				callAndStopOnFailure(DecryptResponse.class, "OID4VP-ID3-7.3");
 				// FIXME: need to validate jwe header
@@ -541,7 +543,7 @@ public abstract class AbstractVPID3WalletTest extends AbstractRedirectServerTest
 				eventLog.startBlock(currentClientString() + "Verify credential JWT");
 				// as per https://www.ietf.org/id/draft-ietf-oauth-sd-jwt-vc-00.html#section-4.2.2.2 these must must not be selectively disclosed
 				// FIXME check iss is a valid uri
-				callAndContinueOnFailure(ValidateCredentialJWTIat.class, ConditionResult.FAILURE, "SDJWTVC-3.2.2.2-5.2");
+				callAndContinueOnFailure(ValidateCredentialJWTIat.class, ConditionResult.FAILURE, "SDJWTVC-3.2.2.2");
 				// FIXME nbf
 				// FIXME exp
 				callAndContinueOnFailure(ValidateCredentialCnfJwkIsPublicKey.class, ConditionResult.FAILURE, "SDJWT-4.1.2");

@@ -34,8 +34,8 @@ const RESULT_BADGE_VARIANTS = {
 };
 
 /**
- * Test running-state -> canonical cts-badge variant. FINISHED is neutral
- * (`skip`) because the sibling result badge carries the outcome; WAITING
+ * Test running-state -> canonical cts-badge variant. FINISHED is `neutral`
+ * because the sibling result badge carries the outcome; WAITING
  * uses `warn` because the run is paused on an external event or user
  * action; CONFIGURED uses `warn` because the runner is waiting for the
  * user to press Start (#1862); INTERRUPTED matches RESULT_BADGE_VARIANTS.
@@ -45,7 +45,7 @@ const STATUS_BADGE_VARIANTS = {
   CONFIGURED: "warn",
   RUNNING: "running",
   WAITING: "warn",
-  FINISHED: "skip",
+  FINISHED: "neutral",
   INTERRUPTED: "fail",
 };
 
@@ -103,22 +103,69 @@ const HERO_MODES = {
 };
 
 /**
- * Phase → terminal-banner palette + headline. Palette keys map 1:1 to
- * the `.ctsTerminalBanner--*` modifier classes defined in STYLE_TEXT;
+ * Phase → terminal-banner palette + headline + explanation. Palette keys map
+ * 1:1 to the `.ctsTerminalBanner--*` modifier classes defined in STYLE_TEXT;
  * headline strings are the "did my test pass?" answer in plain English
- * (MR 1998 findings A2 + A7).
+ * (MR 1998 findings A2 + A7). `detail` is a one-line plain-English explanation
+ * rendered under the headline (#1883) — the redesign dropped the legacy UI's
+ * hover-help when the terminal banner replaced the old status/result pills,
+ * leaving "Test needs review" etc. with no explanation of what it means or
+ * what happens next. Text is copied from the legacy/pre-redesign
+ * `FAPI_UI.getResultHelp`/`getStatusHelp` (static/js/fapi.ui.js:95-128, an
+ * exact carry-over of static-legacy/js/fapi.ui.js:478-511) rather than
+ * reworded, so the explanation matches what the old UI's tooltip already
+ * said — with one deliberate deviation: "behaviour" → "behavior" in the
+ * finished-warn entry, to match this codebase's American-English convention
+ * (the legacy source uses British spelling). Optional per phase (guarded in
+ * `_renderTerminalBanner`) so a future phase can omit it without a second
+ * render path.
  *
  * REVIEW result uses the warn palette: a reviewer needs to act, so the
  * banner reads as "needs attention", not as a verdict failure.
- * @type {Object.<string, { palette: string, headline: string, icon: string }>}
+ * @type {Object.<string, { palette: string, headline: string, icon: string, detail?: string }>}
  */
 const TERMINAL_BANNER_BY_PHASE = {
-  "finished-pass": { palette: "pass", headline: "Test passed", icon: "circle-check" },
-  "finished-fail": { palette: "fail", headline: "Test failed", icon: "close-circle" },
-  "finished-warn": { palette: "warn", headline: "Test passed with warnings", icon: "warning" },
-  "finished-review": { palette: "warn", headline: "Test needs review", icon: "warning" },
-  "finished-skip": { palette: "skip", headline: "Test skipped", icon: "info" },
-  interrupted: { palette: "fail", headline: "Test interrupted", icon: "close-circle" },
+  "finished-pass": {
+    palette: "pass",
+    headline: "Test passed",
+    icon: "circle-check",
+    detail: "The test has passed all conditions.",
+  },
+  "finished-fail": {
+    palette: "fail",
+    headline: "Test failed",
+    icon: "close-circle",
+    detail:
+      "The test has failed at least one critical condition. This means an important error has been detected and the system under test cannot be certified.",
+  },
+  "finished-warn": {
+    palette: "warn",
+    headline: "Test passed with warnings",
+    icon: "warning",
+    detail:
+      "The test has generated some warnings during its execution, see the log for details. Test results with warnings are accepted for certification, but they generally indicate that the software under test is behaving unexpected or not following recommendations, and the tester should check the results to ensure any warnings are expected behavior of the software being tested.",
+  },
+  "finished-review": {
+    palette: "warn",
+    headline: "Test needs review",
+    icon: "warning",
+    detail:
+      "The test requires manual review, for example it contains images that need to be manually checked. These images will be checked by the certification team when a certification request is submitted.",
+  },
+  "finished-skip": {
+    palette: "skip",
+    headline: "Test skipped",
+    icon: "info",
+    detail:
+      "The test could not be completed due to configuration or optional features. Please check if the feature being tested is supported, if it is please check the configuration of the test and of the software under test. If the feature being tested is not supported by the software under test then skipped tests do not prevent certification.",
+  },
+  interrupted: {
+    palette: "fail",
+    headline: "Test interrupted",
+    icon: "close-circle",
+    detail:
+      "The test failed to run to completion as a critical element failed. Please see the log, fix the error and run the test again to get a complete set of results.",
+  },
 };
 
 const STYLE_ID = "cts-log-detail-header-styles";
@@ -144,7 +191,8 @@ const STYLE_ID = "cts-log-detail-header-styles";
 //   │   CONFIGURED                  → "Click Start Test" prompt │
 //   │                                 (Start in sticky bar)     │
 //   │   WAITING                     → R24 instructions + browser│
-//   │                                 slot (never a Start CTA)  │
+//   │                                 slot (Stop in sticky bar, │
+//   │                                 never a Start CTA)        │
 //   │   RUNNING                     → info alert + browser slot │
 //   ├───────────────────────────────────────────────────────────┤
 //   │ Drawer (Region C — <details> disclosures)                 │
@@ -184,11 +232,17 @@ const STYLE_TEXT = css`
   cts-log-detail-header .ctsStatusBar {
     position: relative;
     display: grid;
-    grid-template-columns: auto 1fr auto;
+    /* Phone-first: the name + verdict badges own row 1, the result-count
+       pills share row 2 with the actions, and the created timestamp sits
+       alone on row 3. The pills need a full-width track to lay out as a
+       row; the three-column template only applies from 640px (below). */
+    grid-template-columns: minmax(0, 1fr) auto;
     grid-template-areas:
-      "left    middle  primary"
-      "created created created";
+      "left    left"
+      "middle  primary"
+      "created created";
     column-gap: var(--space-3);
+    row-gap: var(--space-2);
     align-items: center;
     padding: 20px;
     margin-inline: -20px;
@@ -242,6 +296,9 @@ const STYLE_TEXT = css`
     gap: var(--space-2);
     flex-wrap: wrap;
     min-width: 0;
+    /* Keeps row 2 the height of the actions cluster when a bar variant has
+       no pills (needs-start, waiting), so the kebab still gets a row. */
+    align-self: center;
   }
   cts-log-detail-header .ctsStatusBarSupport {
     color: var(--fg-muted);
@@ -252,9 +309,18 @@ const STYLE_TEXT = css`
     display: flex;
     align-items: center;
     gap: var(--space-2);
+    justify-self: end;
   }
   cts-log-detail-header .ctsStatusBarOverflow {
     display: contents;
+  }
+  /* Touch screens: the bar's primary action is the most-tapped control on
+     the page; the small button keeps its desktop density but grows to a
+     44px target under a thumb. */
+  @media (pointer: coarse) {
+    cts-log-detail-header .ctsStatusBar cts-button .oidf-btn-sm {
+      min-height: 44px;
+    }
   }
   /* Test name leads the bar's left cluster (Row 1, ahead of the status
      pill and result-count badges) so the bar's title — "which test is
@@ -286,6 +352,11 @@ const STYLE_TEXT = css`
     cts-log-detail-header .ctsStatusBar {
       position: sticky;
       top: 0;
+      grid-template-columns: auto 1fr auto;
+      grid-template-areas:
+        "left    middle  primary"
+        "created created created";
+      row-gap: 0;
     }
     /* Reveal the faux drop-shadow only when the bar is sticky. A
        static bar at mobile widths gets no shadow — it sits flush with
@@ -352,21 +423,40 @@ const STYLE_TEXT = css`
      the only "did my test pass?" signal was a small chip among the
      log filters, which both reviewers flagged as too subtle.
      The bleed-out margins match the sticky bar's so the banner
-     reads as the same horizontal section as the page chrome above. */
+     reads as the same horizontal section as the page chrome above.
+     align-items is flex-start (not center) so the icon lines up with the
+     headline's cap-height rather than the vertical center of the whole
+     two-line block once the #1883 explanation line is present. */
   cts-log-detail-header .ctsTerminalBanner {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     gap: var(--space-2);
     padding: var(--space-3);
     font-family: var(--font-sans);
-    font-weight: var(--fw-bold);
-    font-size: var(--fs-16);
     line-height: var(--lh-tight);
     border-radius: var(--radius-3);
     margin-top: var(--space-5);
   }
   cts-log-detail-header .ctsTerminalBanner cts-icon {
     flex: 0 0 auto;
+  }
+  cts-log-detail-header .ctsTerminalBannerText {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+  }
+  cts-log-detail-header .ctsTerminalBannerHeadline {
+    font-weight: var(--fw-bold);
+    font-size: var(--fs-16);
+  }
+  /* #1883 — the plain-English "what does this mean / what happens next"
+     line under the headline. Regular weight and a step down in size so it
+     reads as supporting copy, not a second verdict. */
+  cts-log-detail-header .ctsTerminalBannerDetail {
+    font-weight: var(--fw-regular);
+    font-size: var(--fs-13);
+    line-height: 1.5;
+    margin: 0;
   }
   cts-log-detail-header .ctsTerminalBanner--pass {
     background: var(--status-pass-bg);
@@ -449,6 +539,11 @@ const STYLE_TEXT = css`
     font-size: var(--fs-13);
     line-height: 1.6;
     color: var(--fg);
+    /* Module descriptions are rendered verbatim and can carry a long
+       unbreakable token (a base64 id, a URL); without a break opportunity
+       the paragraph widened the page past the phone viewport. */
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
   cts-log-detail-header .ctsHeroBody p {
     margin: 0 0 var(--space-3);
@@ -762,8 +857,8 @@ function ensureStylesInjected() {
  *      PASSED / SKIPPED use the persistent objective summary and do not
  *      need a separate hero; CONFIGURED renders the "Click Start Test"
  *      prompt (the Start CTA itself lives in the sticky status bar);
- *      WAITING renders R24 instructions + the browser slot and never
- *      offers Start (#1862); RUNNING renders the running-test info
+ *      WAITING renders R24 instructions + the browser slot, offers Stop
+ *      in the sticky bar and never Start (#1862); RUNNING renders the running-test info
  *      alert + browser slot; INTERRUPTED renders the failure list with
  *      the FINAL_ERROR alert pinned at the top of the hero.
  *   6. Region C drawer — `<details>` disclosures: "Test details"
@@ -846,18 +941,20 @@ function ensureStylesInjected() {
  *   `everything` (omitted for unpublish); bubbles.
  * @fires cts-start-test - When the Start Test button is clicked on a
  *   CONFIGURED (not-yet-started) test, with `{ detail: { testId } }`; bubbles.
- * @fires cts-stop-test - When the Stop button is clicked on a running
- *   test, with `{ detail: { testId } }`; bubbles.
+ * @fires cts-stop-test - When the Stop button is clicked on a waiting or
+ *   running test, with `{ detail: { testId } }`; bubbles.
  */
 class CtsLogDetailHeader extends LitElement {
   static properties = {
     testInfo: { type: Object, attribute: "test-info" },
     findings: { type: Array, attribute: false },
+    resultCounts: { type: Object, attribute: false },
     references: { type: Object, attribute: false },
     isAdmin: { type: Boolean, attribute: "is-admin" },
     isPublic: { type: Boolean, attribute: "is-public" },
     planModules: { type: Array, attribute: false },
     exposed: { type: Object, attribute: false },
+    uploadsRequired: { type: Number, attribute: false },
     currentInstanceId: { type: String, attribute: "current-instance-id" },
     _copyFeedback: { state: true },
   };
@@ -866,11 +963,13 @@ class CtsLogDetailHeader extends LitElement {
     super();
     this.testInfo = null;
     this.findings = null;
+    this.resultCounts = null;
     this.references = {};
     this.isAdmin = false;
     this.isPublic = false;
     this.planModules = [];
     this.exposed = null;
+    this.uploadsRequired = 0;
     this.currentInstanceId = "";
     this._configModalRef = createRef();
     this._copyFeedback = "";
@@ -936,7 +1035,23 @@ class CtsLogDetailHeader extends LitElement {
     });
   }
 
+  /**
+   * Counts for the sticky status bar's pill cluster (`_renderResultPills`).
+   *
+   * `resultCounts` (set by `js/log-detail.js` from the `cts-log-viewer`'s
+   * `resultCounts` getter, itself tallied over the `/api/log` entries the
+   * viewer has already loaded) is the real source, for the same reason
+   * `findings` is: `/api/info` never serializes `testInfo.results` in
+   * production (#1866, #1915), so a tally over it was always all-zero.
+   * `testInfo.results` is kept as a fallback for the same two reasons
+   * `_getFailures` keeps it — existing stories/e2e fixtures drive the
+   * component that way, and it's the only source before the log stream's
+   * first poll resolves.
+   * @returns {Record<string, number>} Counts keyed by lowercase result type.
+   */
   _getResultCounts() {
+    if (this.resultCounts) return this.resultCounts;
+    /** @type {Record<string, number>} */
     const counts = {};
     for (const type of RESULT_TYPES) {
       counts[type] = 0;
@@ -977,9 +1092,23 @@ class CtsLogDetailHeader extends LitElement {
     return selectFindings(this.testInfo && this.testInfo.results);
   }
 
+  /**
+   * Count for the overflow menu's "Upload Images (N)" label — outstanding
+   * image-upload placeholders for this test (#1884, and the upload-count
+   * half of #1915). Previously tallied `this.testInfo.results`, which
+   * `/api/info` never serializes in production (`TestInfo.result` is
+   * singular — same phantom-field bug #1866 hit for findings), so this count
+   * never rendered. `uploadsRequired` is fed live by `log-detail.js` from the
+   * `/api/runner` poll's `browser.uploadsRequired` (`TestRunner.java`,
+   * `ImageService.getRemainingPlaceholders`) — orthogonal to `testInfo`, same
+   * pattern as `exposed` (KTD2, #1861). This supersedes the log-stream tally
+   * (`cts-log-viewer`'s `uploadCount` getter, also #1915): that counted every
+   * entry that ever carried an `upload` placeholder across the whole test,
+   * not what is still outstanding, which is what the actionable CTA needs.
+   * @returns {number} Outstanding upload placeholder count.
+   */
   _getUploadCount() {
-    if (!this.testInfo || !Array.isArray(this.testInfo.results)) return 0;
-    return this.testInfo.results.filter((entry) => entry.upload).length;
+    return this.uploadsRequired || 0;
   }
 
   _isReadonly() {
@@ -1223,13 +1352,19 @@ class CtsLogDetailHeader extends LitElement {
    *      "Proceed with test via browser API" button and making an
    *      active test look aborted. CREATED / CONFIGURED / RUNNING /
    *      WAITING are the live statuses.
-   *   2. **Within a terminal status, the verdict wins** (GitLab
-   *      #1858 / #1859). A failed test is reported as
-   *      status=INTERRUPTED, result=FAILED and must read "Test failed"
-   *      (phase `finished-fail`), never "Test interrupted". The
-   *      `interrupted` phase is reserved for an interruption with no
-   *      concrete verdict (an admin force-stop, or an exception before
-   *      any result was assigned).
+   *   2. **Within a terminal status, the verdict wins — but INTERRUPTED
+   *      vouches for FAILED only** (GitLab #1858 / #1859). A failed test
+   *      is reported as status=INTERRUPTED, result=FAILED and must read
+   *      "Test failed" (phase `finished-fail`), never "Test interrupted".
+   *      Every other verdict is trusted only under FINISHED: WARNING and
+   *      REVIEW are written mid-run, so on a test stopped before
+   *      completion they are interim values, and reading them as "passed
+   *      with warnings" would certify a test that never exercised the
+   *      behaviour under test. The `interrupted` phase therefore covers
+   *      every interruption without a FAILED verdict: a stop by the
+   *      tester or an admin, an exception before any result was
+   *      assigned, or a stop after only warnings. `js/module-status.js`
+   *      applies the same rule to the plan surfaces.
    *
    * The runner auto-starts every test module on creation except the
    * rare `autoStart() == false` modules (currently only
@@ -1245,7 +1380,7 @@ class CtsLogDetailHeader extends LitElement {
    * button to leak, whatever the result says.
    *
    * Rule 1 is deliberately NOT mirrored into `js/module-status.js`,
-   * which colours the plan-level module badges and progress segments.
+   * which colors the plan-level module badges and progress segments.
    * The two surfaces have different refresh semantics: this page polls
    * `/api/info` until `isFullyTerminal`, so a live phase always
    * self-corrects within one 3s cycle. `plan-detail.html` fans out
@@ -1272,16 +1407,14 @@ class CtsLogDetailHeader extends LitElement {
     if (status === "CONFIGURED") return "needs-start";
     if (status === "WAITING") return "waiting";
     if (status === "RUNNING" || status === "CREATED") return "running";
-    // Rule 2 — terminal status: the concrete verdict wins over INTERRUPTED
-    // (#1859), so dispatch on the verdict before falling back to the status.
-    if (result === "PASSED") return "finished-pass";
+    // Rule 2 — terminal status: FAILED wins over INTERRUPTED (#1859); any other
+    // result under INTERRUPTED is interim, so the interruption wins over it.
     if (result === "FAILED") return "finished-fail";
+    if (status === "INTERRUPTED" || result === "INTERRUPTED") return "interrupted";
+    if (result === "PASSED") return "finished-pass";
     if (result === "WARNING") return "finished-warn";
     if (result === "REVIEW") return "finished-review";
     if (result === "SKIPPED") return "finished-skip";
-    // No concrete verdict: a genuine interruption — status INTERRUPTED, or the
-    // INTERRUPTED sentinel some paths write into `result` — reads as interrupted.
-    if (status === "INTERRUPTED" || result === "INTERRUPTED") return "interrupted";
     return "unknown";
   }
 
@@ -1298,7 +1431,7 @@ class CtsLogDetailHeader extends LitElement {
   _renderStatusPill(status) {
     if (!status) return nothing;
     return html`<cts-badge
-      variant="${STATUS_BADGE_VARIANTS[status] || "skip"}"
+      variant="${STATUS_BADGE_VARIANTS[status] || "neutral"}"
       label="${status}"
     ></cts-badge>`;
   }
@@ -1481,7 +1614,7 @@ class CtsLogDetailHeader extends LitElement {
    * Known residual: on a live bar this abandons the in-flight run without
    * confirmation — `handleRepeat` in `js/log-detail.js` POSTs a new instance
    * and navigates away, leaving the old one running server-side. That matches
-   * the finished bar's long-standing behaviour, so it is deliberately not
+   * the finished bar's long-standing behavior, so it is deliberately not
    * special-cased here; a confirm step would belong on both.
    *
    * `needs-start` is deliberately excluded: that test has not run yet, so
@@ -1491,7 +1624,7 @@ class CtsLogDetailHeader extends LitElement {
    * `data-action="repeat-test"` is the stable hook for the page-level
    * Cmd/Ctrl+Shift+X shortcut in `js/log-detail.js`, which must not depend on
    * `status-bar-primary` (that testid is Start Test on the needs-start bar and
-   * Stop on the running bar).
+   * Stop on the waiting and running bars).
    * @param {"primary"|"secondary"} variant - cts-button prominence.
    * @param {string} testid - `data-testid` for the button.
    * @returns {import('lit').TemplateResult|typeof nothing} The button, or
@@ -1518,6 +1651,11 @@ class CtsLogDetailHeader extends LitElement {
    * modules), so offering a Start button here is always wrong (#1862) —
    * clicking it would just reload or 404. The hero below the bar
    * carries any concrete action (visit-URL prompt, instructions).
+   *
+   * Stop is offered, as on the running bar: a test paused on an external
+   * event is exactly the one a user gives up on, and the runner can only
+   * act on a stop request while the test is not holding its lock — which
+   * is the WAITING state.
    * @param {TestInfo} test - Test info driving the bar.
    * @returns {import('lit').TemplateResult} The WAITING bar template.
    */
@@ -1532,7 +1670,7 @@ class CtsLogDetailHeader extends LitElement {
         </div>
         <div class="ctsStatusBarMiddle"></div>
         <div class="ctsStatusBarPrimary">
-          ${this._renderRepeatButton("secondary", "status-bar-repeat")}
+          ${this._renderStopButton()} ${this._renderRepeatButton("secondary", "status-bar-repeat")}
           ${this._renderStatusBarOverflowSlot()}
         </div>
         ${this._renderStatusBarCreated(test)}
@@ -1578,6 +1716,26 @@ class CtsLogDetailHeader extends LitElement {
     `;
   }
 
+  /**
+   * Stop button shared by the WAITING and RUNNING bars — the two phases in
+   * which a test is live and can be cancelled through DELETE /api/runner/{id}.
+   * Omitted in the read-only (public) view, like Start and Repeat: a viewer
+   * who cannot launch a run cannot cancel one either.
+   * @returns {import('lit').TemplateResult|typeof nothing} The Stop button,
+   *   or `nothing` in the read-only (public) view.
+   */
+  _renderStopButton() {
+    if (this._isReadonly()) return nothing;
+    return html`<cts-button
+      variant="secondary"
+      size="sm"
+      icon="stop"
+      label="Stop"
+      data-testid="status-bar-primary"
+      @cts-click=${this._handleStopTest}
+    ></cts-button>`;
+  }
+
   _renderRunningBar(test) {
     const counts = this._getResultCounts();
     return html`
@@ -1590,15 +1748,7 @@ class CtsLogDetailHeader extends LitElement {
           ${this._renderResultPills(counts)}
         </div>
         <div class="ctsStatusBarPrimary">
-          <cts-button
-            variant="secondary"
-            size="sm"
-            icon="stop"
-            label="Stop"
-            data-testid="status-bar-primary"
-            @cts-click=${this._handleStopTest}
-          ></cts-button>
-          ${this._renderRepeatButton("secondary", "status-bar-repeat")}
+          ${this._renderStopButton()} ${this._renderRepeatButton("secondary", "status-bar-repeat")}
           ${this._renderStatusBarOverflowSlot()}
         </div>
         ${this._renderStatusBarCreated(test)}
@@ -1608,7 +1758,7 @@ class CtsLogDetailHeader extends LitElement {
 
   _renderFinishedBar(test) {
     const counts = this._getResultCounts();
-    const resultVariant = RESULT_BADGE_VARIANTS[test.result] || "skip";
+    const resultVariant = RESULT_BADGE_VARIANTS[test.result] || "neutral";
     return html`
       <div class="ctsStatusBar" id="ctsLogStatusBar" data-testid="status-bar">
         <div class="ctsStatusBarLeft">
@@ -1671,9 +1821,10 @@ class CtsLogDetailHeader extends LitElement {
    * warning is annotation.
    *
    * (This used to also claim the warning count surfaces in the sticky
-   * bar's pill cluster. It does not: `_getResultCounts` reads
+   * bar's pill cluster. For a while it did not: `_getResultCounts` read
    * `testInfo.results`, which `/api/info` never serializes — the same
-   * dead field #1866 fixed for the findings list. Tracked as #1915.)
+   * dead field #1866 fixed for the findings list. #1915 fixed the pills
+   * the same way, via `resultCounts`.)
    * @param {TestInfo} test - Test info that drives phase routing.
    * @returns {import('lit').TemplateResult|typeof nothing} The hero template for the current lifecycle state,
    *   or `nothing` when the persistent objective summary is enough.
@@ -1719,7 +1870,10 @@ class CtsLogDetailHeader extends LitElement {
         data-phase="${phase}"
       >
         <cts-icon name="${config.icon}" size="24"></cts-icon>
-        <span>${config.headline}</span>
+        <div class="ctsTerminalBannerText">
+          <span class="ctsTerminalBannerHeadline">${config.headline}</span>
+          ${config.detail ? html`<p class="ctsTerminalBannerDetail">${config.detail}</p>` : nothing}
+        </div>
       </div>
     `;
   }
@@ -1993,10 +2147,12 @@ class CtsLogDetailHeader extends LitElement {
         <div class="logMetaValue">
           <span class="mono">${test.testId}</span>
         </div>
-        <div class="logMetaLabel">Created:</div>
-        <div class="logMetaValue tabular-nums">
-          <cts-time mode="absolute" value=${test.created}></cts-time>
-        </div>
+        ${test.created
+          ? html`<div class="logMetaLabel">Created:</div>
+              <div class="logMetaValue tabular-nums">
+                <cts-time mode="absolute" value=${test.created}></cts-time>
+              </div>`
+          : nothing}
         ${test.description
           ? html`
               <div class="logMetaLabel">Description:</div>

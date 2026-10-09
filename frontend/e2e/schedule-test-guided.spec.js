@@ -5,7 +5,12 @@ import {
   expectNoUnmockedCalls,
 } from "./helpers/routes.js";
 import { selectedPlanRow } from "./helpers/pick-plan.js";
-import { MOCK_PLANS, MOCK_PLAN_NO_VARIANTS, MOCK_GUIDED_PLANS } from "./fixtures/mock-plans.js";
+import {
+  MOCK_PLANS,
+  MOCK_PLAN_NO_VARIANTS,
+  MOCK_GUIDED_PLANS,
+  MOCK_EU_PLANS,
+} from "./fixtures/mock-plans.js";
 import { MOCK_USER } from "./fixtures/mock-users.js";
 import { MOCK_PLAN_DETAIL } from "./fixtures/mock-test-data.js";
 
@@ -151,6 +156,30 @@ test.describe("schedule-test.html — guided journey", () => {
     expect(consoleErrors).toEqual([]);
   });
 
+  test("Chile → OP resolves to FAPI2 message signing with Grant Management enabled", async ({
+    page,
+  }) => {
+    await setupScheduleTestRoutes(page);
+    await page.goto("/schedule-test.html");
+
+    await pickChoice(page, "open_finance_chile");
+    await expect(page.locator("#guidedStage h1")).toHaveText("What is your role?");
+    await pickChoice(page, "op");
+    await expect(page.locator("#guidedStage h1")).toHaveText("Here's the plan we resolved");
+
+    await expect(page.locator("#guidedStage .plan-name-code").first()).toHaveText(
+      "fapi2-message-signing-final-test-plan",
+    );
+
+    // Chile pins Grant Management on, and the review table renders it in plain language
+    // rather than as the raw enum value.
+    const table = page.locator("#guidedStage table.variant-table");
+    await expect(table).toContainText("Grant Management");
+    await expect(table).toContainText("Enabled");
+    await expect(table).toContainText("Rich Authorization Requests (RAR)");
+    await expect(table).not.toContainText("openbanking_chile");
+  });
+
   test("happy path: KSA → OP → Private Key JWT → SAMA v2 → review", async ({ page }) => {
     await setupScheduleTestRoutes(page);
     await page.goto("/schedule-test.html");
@@ -194,7 +223,10 @@ test.describe("schedule-test.html — guided journey", () => {
     await expect(inner.locator("cts-button")).toHaveCount(2);
 
     const bar = page.locator("#guidedStageActions .oidf-action-bar");
-    await expect(bar).toHaveCSS("position", "fixed");
+    // sticky, not fixed — see cts-action-bar.js's class doc comment for
+    // why. Behaves identically to fixed here since nothing has scrolled
+    // the bar's containing block out from under it yet.
+    await expect(bar).toHaveCSS("position", "sticky");
     // Let the 220ms slide-in animation settle before measuring geometry.
     await bar.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
     const barBox = await bar.boundingBox();
@@ -215,7 +247,137 @@ test.describe("schedule-test.html — guided journey", () => {
     expect(configureBox.x).toBeGreaterThan(backBox.x + backBox.width);
   });
 
-  test("bundle: Brazil OP FAPI path shows the upfront checklist before review", async ({
+  test("the sticky action bar spans the full viewport width on a phone", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await setupScheduleTestRoutes(page);
+    await page.goto("/schedule-test.html");
+    await walkKsaOpToReview(page);
+
+    const bar = page.locator("#guidedStageActions .oidf-action-bar");
+    await bar.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
+    const barBox = await bar.boundingBox();
+    const backBox = await page.locator("#guidedStageActions").getByText("Back").boundingBox();
+    const configureBox = await page
+      .locator("#guidedStageActions")
+      .getByText("Configure this plan")
+      .boundingBox();
+    if (!barBox || !backBox || !configureBox) {
+      throw new Error("action bar is missing a bounding box");
+    }
+    // The body's width, not the 390px window: <html> reserves a stable
+    // scrollbar gutter, which on platforms with classic scrollbars takes 15px
+    // of the window before the body lays out.
+    const layoutWidth = await page.evaluate(() => document.body.getBoundingClientRect().width);
+    // Edge to edge: a sticky box is only as wide as its containing block, so
+    // this holds only while the mode islands stay full-width (the content
+    // column lives on .schedule-test-column, inside them).
+    expect(barBox.x).toBe(0);
+    expect(barBox.width).toBe(layoutWidth);
+    // The buttons still sit on the page's content column, one row.
+    expect(backBox.x).toBeGreaterThanOrEqual(16);
+    expect(backBox.y).toBe(configureBox.y);
+    expect(configureBox.x + configureBox.width).toBeLessThanOrEqual(layoutWidth - 16);
+  });
+
+  test("the prefill bridge wraps its buttons under the copy on a phone", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await setupScheduleTestRoutes(page);
+    await page.goto("/schedule-test.html");
+    await walkKsaOpToReview(page);
+    await page.locator("#modeAdvancedBtn").click();
+
+    const prompt = page.locator("#bridgePrompt");
+    await expect(prompt).toBeVisible();
+    const bodyBox = await prompt.locator(".bp-body").boundingBox();
+    const actionsBox = await prompt.locator(".bp-actions").boundingBox();
+    if (!bodyBox || !actionsBox) throw new Error("bridge prompt is missing a bounding box");
+    // Actions drop onto their own line instead of squeezing the copy into a
+    // one-word-per-line column beside them.
+    expect(actionsBox.y).toBeGreaterThanOrEqual(bodyBox.y + bodyBox.height - 1);
+    expect(bodyBox.width).toBeGreaterThan(240);
+  });
+
+  test("phone layout: rail, trail, variant table and bar reservation adapt", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await setupScheduleTestRoutes(page);
+    await page.goto("/schedule-test.html");
+
+    // Choose step: no bar is shown, so the island must not reserve a
+    // bar-height band above the footer.
+    const island = page.locator("#guidedIsland");
+    await expect(page.locator("#guidedStage .choice-grid")).toBeVisible();
+    const chooseReservation = await island.evaluate((el) =>
+      parseFloat(getComputedStyle(el).paddingBottom),
+    );
+    expect(chooseReservation).toBeLessThan(60);
+
+    await walkKsaOpToReview(page);
+
+    // Progress rail: four steps on one row, no wrapped "Create".
+    const stepTops = await page
+      .locator("#guidedProgress li")
+      .evaluateAll((items) => items.map((li) => Math.round(li.getBoundingClientRect().top)));
+    expect(stepTops).toHaveLength(4);
+    expect(new Set(stepTops).size).toBe(1);
+
+    // Trail: the label owns its own row and every chip starts at the same x.
+    const chipLefts = await page
+      .locator("#guidedTrail .chip")
+      .evaluateAll((chips) => chips.map((c) => Math.round(c.getBoundingClientRect().left)));
+    expect(chipLefts.length).toBeGreaterThan(1);
+    expect(new Set(chipLefts).size).toBe(1);
+
+    // Variant table: stacked rows, description fully inside the viewport.
+    const table = page.locator("#guidedStage table.variant-table");
+    await expect(table).toBeVisible();
+    const desc = table.locator(".vt-desc").first();
+    await expect(desc).toHaveCSS("display", "block");
+    const descBox = await desc.boundingBox();
+    if (!descBox) throw new Error("variant description is missing a bounding box");
+    expect(descBox.x + descBox.width).toBeLessThanOrEqual(390);
+    expect(descBox.width).toBeGreaterThan(200);
+
+    // Review step: the sticky bar is shown, so the reservation is back.
+    const reviewReservation = await island.evaluate((el) =>
+      parseFloat(getComputedStyle(el).paddingBottom),
+    );
+    expect(reviewReservation).toBeGreaterThanOrEqual(80);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+  });
+
+  test("the guided island shows a skeleton, not a placeholder heading, while plans load", async ({
+    page,
+  }) => {
+    await setupScheduleTestRoutes(page);
+    // Hold the catalog so the page stays in its loading phase.
+    let release = /** @type {(value?: unknown) => void} */ (() => {});
+    const held = new Promise((resolve) => {
+      release = resolve;
+    });
+    await page.route("**/api/plan/available", async (route) => {
+      await held;
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(ALL_PLANS),
+      });
+    });
+    await page.goto("/schedule-test.html");
+
+    const stage = page.locator("#guidedStage");
+    await expect(page.locator("#guidedIsland")).toBeVisible();
+    await expect(stage).toHaveAttribute("aria-busy", "true");
+    await expect(stage.locator(".stage-skeleton")).toBeVisible();
+    await expect(stage.locator("h1")).toHaveCount(0);
+    await expect(stage).not.toContainText("Guided setup");
+
+    release();
+    await expect(stage.locator("h1")).toHaveText("Which ecosystem are you certifying for?");
+    await expect(stage).not.toHaveAttribute("aria-busy", "true");
+    await expect(stage.locator(".stage-skeleton")).toHaveCount(0);
+  });
+
+  test("Brazil OP FAPI path goes straight to review — one journey, one plan (#1967)", async ({
     page,
   }) => {
     await setupScheduleTestRoutes(page);
@@ -226,22 +388,93 @@ test.describe("schedule-test.html — guided journey", () => {
     await expect(page.locator("#guidedStage h1")).toContainText("Which certification plan");
     await pickChoice(page, "fapi1_brazil_op");
 
-    // The bundle checklist names the sibling BEFORE review.
-    await expect(page.locator("#guidedStage h1")).toHaveText(
-      "This certification needs 2 test plans",
-    );
-    const bundle = page.locator("#guidedStage .bundle-list");
-    await expect(bundle.locator("li")).toHaveCount(2);
-    await expect(bundle).toContainText("FAPI1-Advanced-Final: Authorization server test");
-    await expect(bundle).toContainText("Dynamic Client Registration");
-
-    // Continue lands on review, which repeats the checklist.
-    await page.locator("#guidedStageActions").getByText("Continue with plan 1").click();
+    // No multi-plan checklist interstitial and no checklist on review: the
+    // wizard resolves the one plan the user picked and stops there.
     await expect(page.locator("#guidedStage h1")).toHaveText("Here's the plan we resolved");
-    await expect(page.locator("#guidedStage .bundle-list")).toContainText(
-      "Dynamic Client Registration",
+    await expect(page.locator("#guidedStage .bundle-list")).toHaveCount(0);
+    await expect(page.locator("#guidedStage")).toContainText(
+      "FAPI1-Advanced-Final: Authorization server test",
     );
+
+    // Back from review returns to the plan question, not to an interstitial.
+    await page.locator("#guidedStageActions").getByText("Back").click();
+    await expect(page.locator("#guidedStage h1")).toContainText("Which certification plan");
   });
+
+  test("OpenInsurance Brazil OP offers the FAPI and DCR plans, each naming the other", async ({
+    page,
+  }) => {
+    await setupScheduleTestRoutes(page);
+    await page.goto("/schedule-test.html");
+
+    await pickChoice(page, "open_insurance_brazil");
+    await pickChoice(page, "op");
+    await expect(page.locator("#guidedStage h1")).toContainText("Which certification plan");
+    const choices = page.locator("#guidedStage .choice");
+    await expect(choices).toHaveCount(2);
+    await expect(choices.nth(0)).toContainText("requires the Dynamic Client Registration plan");
+    await expect(choices.nth(1)).toContainText("requires the FAPI Security Profile plan");
+
+    await pickChoice(page, "dcr_opin_op");
+    await expect(page.locator("#guidedStage h1")).toHaveText("Here's the plan we resolved");
+    await expect(page.locator("#guidedStage")).toContainText(
+      "FAPI1-Advanced-Final: Brazil Dynamic Client Registration Authorization server test",
+    );
+    await expect(page.locator("#guidedStage")).toContainText("Open Insurance Brazil");
+  });
+
+  for (const name of ["Joaquim Silva", ""]) {
+    test(`Brazil CIBA submits optional logged-in user name: ${name || "empty"}`, async ({
+      page,
+    }) => {
+      await setupScheduleTestRoutes(page, { plans: MOCK_GUIDED_PLANS });
+      await page.route("**/api/plan?*", (route) => {
+        if (route.request().method() !== "POST") return route.fallback();
+        return route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({ id: "plan-brazil-ciba" }),
+        });
+      });
+      await page.route("**/api/plan/plan-brazil-ciba", (route) =>
+        route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            ...MOCK_PLAN_DETAIL,
+            _id: "plan-brazil-ciba",
+            planName: "fapi-ciba-id1-test-plan",
+          }),
+        }),
+      );
+      await setupTestInfoRoute(page);
+      await page.goto("/schedule-test.html");
+      await pickChoice(page, "open_finance_brazil");
+      await pickChoice(page, "op");
+      await pickChoice(page, "ciba");
+      await page.locator("#guidedStageActions").getByText("Configure this plan").click();
+
+      const form = page.locator("#guidedConfigForm");
+      const nameInput = form.getByLabel("Logged-in user name", { exact: true });
+      await expect(nameInput).toBeVisible();
+      await nameInput.fill(name);
+      await form.getByLabel("brazilCpf", { exact: true }).fill("11111111111");
+      const request = page.waitForRequest(
+        (req) => req.url().includes("/api/plan?") && req.method() === "POST",
+      );
+      await page.locator("#guidedCreateBtn").click();
+      const submitted = await request;
+      expect(submitted.postDataJSON().resource.brazilCpf).toBe("11111111111");
+      expect(submitted.postDataJSON().resource.brazilLoggedUserName || "").toBe(name);
+      expect(
+        JSON.parse(new URL(submitted.url()).searchParams.get("variant") || "{}"),
+      ).toMatchObject({
+        fapi_ciba_profile: "openbanking_brazil",
+        ciba_mode: "ping",
+      });
+      await page.waitForURL("**/plan-detail.html?plan=plan-brazil-ciba");
+    });
+  }
 
   test("ConnectID RP CIBA path resolves to the client CIBA plan", async ({ page }) => {
     await setupScheduleTestRoutes(page);
@@ -297,6 +530,129 @@ test.describe("schedule-test.html — guided journey", () => {
     await expect(table).toContainText("Poll");
     await expect(table).toContainText("Client Registration");
     await expect(table).toContainText("Static (pre-registered) client");
+  });
+
+  test("EU wallet presentation path resolves to the HAIP VP wallet plan with the EU PID (#2005)", async ({
+    page,
+  }) => {
+    await setupScheduleTestRoutes(page, { plans: [...MOCK_GUIDED_PLANS, ...MOCK_EU_PLANS] });
+    await page.goto("/schedule-test.html");
+
+    await pickChoice(page, "eu");
+    await expect(page.locator("#guidedStage h1")).toHaveText("What are you testing?");
+    await pickChoice(page, "wallet");
+    await expect(page.locator("#guidedStage h1")).toHaveText(
+      "Which wallet capability are you testing?",
+    );
+    await pickChoice(page, "presentation");
+    await expect(page.locator("#guidedStage h1")).toHaveText("Which PID credential format?");
+    await pickChoice(page, "mdoc");
+    await expect(page.locator("#guidedStage h1")).toHaveText(
+      "How does a verifier reach your wallet?",
+    );
+    await pickChoice(page, "dc_api");
+
+    await expect(page.locator("#guidedStage h1")).toHaveText("Here's the plan we resolved");
+    await expect(page.locator("#guidedStage .plan-name-code").first()).toHaveText(
+      "oid4vp-1final-wallet-haip-test-plan",
+    );
+    const table = page.locator("#guidedStage table.variant-table");
+    await expect(table.locator("tbody tr")).toHaveCount(3);
+    await expect(table).toContainText("ISO mdoc");
+    await expect(table).toContainText("EU PID");
+    await expect(table).toContainText("W3C Digital Credentials API (encrypted)");
+    const chipKeys = page.locator("#guidedTrail .chip .chip-key");
+    await expect(chipKeys).toHaveText(["Ecosystem", "Role", "Capability", "Format", "Transport"]);
+  });
+
+  test("EU issuer path resolves to the HAIP VCI issuer plan (#2005)", async ({ page }) => {
+    await setupScheduleTestRoutes(page, { plans: [...MOCK_GUIDED_PLANS, ...MOCK_EU_PLANS] });
+    await page.goto("/schedule-test.html");
+
+    await pickChoice(page, "eu");
+    await pickChoice(page, "issuer");
+    await expect(page.locator("#guidedStage h1")).toHaveText("Which PID credential format?");
+    await pickChoice(page, "sd_jwt");
+    await expect(page.locator("#guidedStage h1")).toHaveText("How does issuance start?");
+    await pickChoice(page, "issuer_initiated");
+
+    await expect(page.locator("#guidedStage h1")).toHaveText("Here's the plan we resolved");
+    await expect(page.locator("#guidedStage .plan-name-code").first()).toHaveText(
+      "oid4vci-1_0-issuer-haip-test-plan",
+    );
+    const table = page.locator("#guidedStage table.variant-table");
+    await expect(table.locator("tbody tr")).toHaveCount(2);
+    await expect(table).toContainText("SD-JWT VC");
+    await expect(table).toContainText("Issuer-initiated");
+    const chipKeys = page.locator("#guidedTrail .chip .chip-key");
+    await expect(chipKeys).toHaveText(["Ecosystem", "Role", "Format", "Flow"]);
+  });
+
+  test("EU wallet issuance config omits the credential offer endpoint, which wallet-initiated flows don't use (#2005)", async ({
+    page,
+  }) => {
+    await setupScheduleTestRoutes(page, { plans: [...MOCK_GUIDED_PLANS, ...MOCK_EU_PLANS] });
+    await page.goto("/schedule-test.html");
+
+    await pickChoice(page, "eu");
+    await pickChoice(page, "wallet");
+    await pickChoice(page, "issuance");
+    await pickChoice(page, "mdoc");
+    await pickChoice(page, "wallet_initiated");
+    await expect(page.locator("#guidedStage .plan-name-code").first()).toHaveText(
+      "oid4vci-1_0-wallet-haip-test-plan",
+    );
+    await expect(page.locator("#guidedStage table.variant-table")).toContainText(
+      "Wallet-initiated",
+    );
+
+    await page.locator("#guidedStageActions").getByText("Configure this plan").click();
+    await expect(page.locator("#guidedStage h1")).toHaveText("Configure your test");
+    const form = page.locator("#guidedConfigForm");
+    await expect(form.getByLabel("Credential Configuration ID", { exact: true })).toHaveCount(1);
+    await expect(form.getByLabel("Credential Offer Endpoint URL", { exact: true })).toHaveCount(0);
+  });
+
+  test("EU wallet issuance, issuer-initiated by reference, asks for the credential offer endpoint (#2005)", async ({
+    page,
+  }) => {
+    await setupScheduleTestRoutes(page, { plans: [...MOCK_GUIDED_PLANS, ...MOCK_EU_PLANS] });
+    await page.goto("/schedule-test.html");
+
+    await pickChoice(page, "eu");
+    await pickChoice(page, "wallet");
+    await pickChoice(page, "issuance");
+    await pickChoice(page, "sd_jwt");
+    await expect(page.locator("#guidedStage h1")).toHaveText("How does issuance start?");
+    await pickChoice(page, "issuer_initiated");
+    await expect(page.locator("#guidedStage h1")).toHaveText(
+      "How does your wallet receive the credential offer?",
+    );
+    await pickChoice(page, "by_reference");
+
+    await expect(page.locator("#guidedStage .plan-name-code").first()).toHaveText(
+      "oid4vci-1_0-wallet-haip-test-plan",
+    );
+    const table = page.locator("#guidedStage table.variant-table");
+    await expect(table.locator("tbody tr")).toHaveCount(3);
+    await expect(table).toContainText("Issuer-initiated");
+    await expect(table).toContainText("By reference (credential_offer_uri)");
+    await expect(page.locator("#guidedTrail .chip .chip-key")).toHaveText([
+      "Ecosystem",
+      "Role",
+      "Capability",
+      "Format",
+      "Flow",
+      "Offer",
+    ]);
+
+    await page.locator("#guidedStageActions").getByText("Configure this plan").click();
+    await expect(page.locator("#guidedStage h1")).toHaveText("Configure your test");
+    await expect(
+      page
+        .locator("#guidedConfigForm")
+        .getByLabel("Credential Offer Endpoint URL", { exact: true }),
+    ).toHaveCount(1);
   });
 
   test("backtrack: the ecosystem chip resets the journey to the ecosystem screen", async ({
@@ -455,25 +811,41 @@ test.describe("schedule-test.html — guided journey", () => {
       "Which ecosystem are you certifying for?",
     );
 
+    const heading = page.locator("#guidedStage h1");
+
     // Focus the first radio, arrow to KSA (7th card → 6 presses), commit.
-    // The toBeFocused() check guards against key presses landing before
-    // focus settles under parallel-worker CPU contention.
-    const firstRadio = page.locator('#guidedStage input[name="guidedChoiceGroup"]').first();
-    await firstRadio.focus();
-    await expect(firstRadio).toBeFocused();
+    // The initial render does not move focus, so the radiogroup can be entered
+    // straight away here; the step *transitions* below are the ones that do.
+    const radios = page.locator('#guidedStage input[name="guidedChoiceGroup"]');
+    await radios.first().focus();
+    await expect(radios.first()).toBeFocused();
     for (let i = 0; i < 6; i++) {
       await page.keyboard.press("ArrowDown");
     }
+    // Each arrow moves focus via focusAt(); Enter only commits if it lands on
+    // the radio the arrows walked to, so wait for the walk to finish.
+    await expect(radios.nth(6)).toBeFocused();
     await page.keyboard.press("Enter");
-    await expect(page.locator("#guidedStage h1")).toHaveText("What is your role?");
+    await expect(heading).toHaveText("What is your role?");
+
+    // navigate() hands focus to the new step's <h1> from a requestAnimationFrame
+    // callback, so after every transition there is a window between "the new
+    // heading is rendered" and "the wizard has finished moving focus". Taking
+    // focus into the radiogroup inside that window loses it: the pending rAF
+    // fires afterwards and pulls focus back to the <h1>, which has no keydown
+    // handler, so the arrow and commit keys land on nothing and the journey
+    // silently fails to advance. Waiting for the heading to actually hold focus
+    // closes the window.
+    await expect(heading).toBeFocused();
 
     // Arrow to OP and commit with Space.
-    const roleRadio = page.locator('#guidedStage input[name="guidedChoiceGroup"]').first();
-    await roleRadio.focus();
-    await expect(roleRadio).toBeFocused();
+    const roleRadios = page.locator('#guidedStage input[name="guidedChoiceGroup"]');
+    await roleRadios.first().focus();
+    await expect(roleRadios.first()).toBeFocused();
     await page.keyboard.press("ArrowDown");
+    await expect(roleRadios.nth(1)).toBeFocused();
     await page.keyboard.press(" ");
-    await expect(page.locator("#guidedStage h1")).toContainText("Client authentication method");
+    await expect(heading).toContainText("Client authentication method");
   });
 });
 
@@ -589,6 +961,58 @@ test.describe("schedule-test.html — guided config + create", () => {
     });
     expect(record.answers).toEqual(["op", "pkjwt", "ksav2"]);
   });
+
+  // Each error body shape POST /api/plan can return; the alert must show the
+  // human-readable text, never the JSON envelope, Gson's \u0027 escapes or
+  // proxy HTML.
+  for (const { name, status, contentType = "application/json", body, shown } of [
+    {
+      name: "handler {error} with Gson-escaped quotes",
+      status: 400,
+      body: String.raw`{"error":"TestModule \u0027fapi1-advanced-final-client-test\u0027 requires a value for variant \u0027fapi_client_type\u0027"}`,
+      shown:
+        "TestModule 'fapi1-advanced-final-client-test' requires a value for variant 'fapi_client_type'",
+    },
+    {
+      name: "Spring error page: message wins over the reason phrase",
+      status: 500,
+      body: JSON.stringify({
+        status: 500,
+        error: "Internal Server Error",
+        message: "Invalid configuration for fapi1: PAR/JARM are not used in UK",
+        path: "/api/plan",
+      }),
+      shown: "Invalid configuration for fapi1: PAR/JARM are not used in UK",
+    },
+    {
+      name: "proxy HTML error page falls back to the status line",
+      status: 502,
+      contentType: "text/html",
+      body: "<html><head><title>502 Bad Gateway</title></head><body><center><h1>502 Bad Gateway</h1></center><hr><center>nginx</center></body></html>",
+      shown: /^(Bad Gateway|HTTP 502)$/,
+    },
+    { name: "empty body", status: 403, body: "", shown: /^(Forbidden|HTTP 403)$/ },
+  ]) {
+    test(`create failure body: ${name}`, async ({ page }) => {
+      await setupScheduleTestRoutes(page);
+      await page.route("**/api/plan?*", (route) => {
+        if (route.request().method() === "POST") {
+          return route.fulfill({ status, contentType, body });
+        }
+        return route.fallback();
+      });
+
+      await page.goto("/schedule-test.html");
+      await walkToConfigStep(page);
+      await page.locator("#guidedCreateBtn").click();
+
+      const errorBox = page.locator("#guidedConfigError cts-alert");
+      await expect(errorBox).toBeVisible();
+      // The toast carries the bare message, without the alert's "(HTTP n)" prefix.
+      const toastMessage = page.locator("cts-toast-host cts-toast .oidf-toast-message");
+      await expect(toastMessage).toHaveText(shown);
+    });
+  }
 
   test("create failure: the error is brought to the user — scrolled into view, focused, and toasted (#1860)", async ({
     page,
@@ -742,166 +1166,24 @@ test.describe("schedule-test.html — guided config + create", () => {
   });
 });
 
-test.describe("schedule-test.html — wizard_preset replay + sibling loop", () => {
-  test.afterEach(async ({ page }) => {
-    expectNoUnmockedCalls(page);
-  });
-
-  const BRAZIL_PRESET = {
-    ecosystemId: "open_finance_brazil",
-    answers: ["op"],
-    completedPlanNames: ["fapi1-advanced-final-test-plan"],
-  };
-
-  test("replay: the preset lands in guided with ecosystem + role pre-answered, param stripped", async ({
-    page,
-  }) => {
-    // Even with a stored ADVANCED preference, wizard_preset forces guided.
-    await page.addInitScript(() => {
-      localStorage.setItem("oidf-guided-mode", "advanced");
-    });
-    await setupScheduleTestRoutes(page);
-    await page.goto(
-      "/schedule-test.html?wizard_preset=" + encodeURIComponent(JSON.stringify(BRAZIL_PRESET)),
-    );
-
-    await expect(page.locator("#guidedIsland")).toBeVisible();
-    // Ecosystem + role replayed; the user lands on the plan question.
-    await expect(page.locator("#guidedStage h1")).toContainText("Which certification plan");
-    await expect(page.locator("#guidedTrail .chip")).toHaveCount(2);
-    await expect(page.locator("#guidedTrail")).toContainText("OpenFinance Brazil");
-
-    // Consumed once: the param is stripped via replaceState.
-    expect(new URL(page.url()).searchParams.get("wizard_preset")).toBeNull();
-  });
-
-  test("replay best-effort: an unresolvable hop drops the user at the last valid step", async ({
-    page,
-  }) => {
-    await setupScheduleTestRoutes(page);
-    const preset = {
-      ecosystemId: "ksa",
-      answers: ["op", "vanished-choice"],
-      completedPlanNames: [],
-    };
-    await page.goto(
-      "/schedule-test.html?wizard_preset=" + encodeURIComponent(JSON.stringify(preset)),
-    );
-
-    // "op" replayed; the broken hop leaves the user at the client-auth step.
-    await expect(page.locator("#guidedStage h1")).toContainText("Client authentication method");
-    await expect(page.locator("#guidedTrail .chip")).toHaveCount(2);
-  });
-
-  test("malformed preset: guided opens at the ecosystem screen with a console warning only", async ({
-    page,
-  }) => {
-    /** @type {string[]} */
-    const errors = [];
-    /** @type {string[]} */
-    const warnings = [];
-    page.on("console", (msg) => {
-      if (msg.type() === "error") errors.push(msg.text());
-      if (msg.type() === "warning") warnings.push(msg.text());
-    });
-    await setupScheduleTestRoutes(page);
-    await page.goto("/schedule-test.html?wizard_preset=garbage%7B%7B");
-
-    await expect(page.locator("#guidedStage h1")).toHaveText(
-      "Which ecosystem are you certifying for?",
-    );
-    expect(new URL(page.url()).searchParams.get("wizard_preset")).toBeNull();
-    expect(errors).toEqual([]);
-    expect(warnings.some((w) => w.includes("wizard_preset"))).toBe(true);
-  });
-
-  test("full Brazil OP loop: FAPI create → banner → DCR replay (no re-offer) → no further banner (R14)", async ({
-    page,
-  }) => {
-    await setupScheduleTestRoutes(page);
-    // Create POSTs: first FAPI → plan-brazil-fapi, then DCR → plan-brazil-dcr.
-    let createCount = 0;
-    await page.route("**/api/plan?*", (route) => {
-      if (route.request().method() === "POST") {
-        createCount += 1;
-        return route.fulfill({
-          status: 200,
-          contentType: "application/json",
-          body: JSON.stringify({ id: createCount === 1 ? "plan-brazil-fapi" : "plan-brazil-dcr" }),
-        });
-      }
-      return route.fallback();
-    });
-    await page.route("**/api/plan/plan-brazil-fapi*", (route) =>
-      route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify({
-          ...MOCK_PLAN_DETAIL,
-          _id: "plan-brazil-fapi",
-          planName: "fapi1-advanced-final-test-plan",
-        }),
-      }),
-    );
-    await page.route("**/api/plan/plan-brazil-dcr*", (route) =>
-      route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify({
-          ...MOCK_PLAN_DETAIL,
-          _id: "plan-brazil-dcr",
-          planName: "fapi1-advanced-final-brazil-dcr-test-plan",
-        }),
-      }),
-    );
-    await setupTestInfoRoute(page);
-
-    // ── Leg 1: guided walk to the Brazil OP FAPI plan, create it. ──
-    await page.goto("/schedule-test.html");
-    await pickChoice(page, "open_finance_brazil");
-    await pickChoice(page, "op");
-    await pickChoice(page, "fapi1_brazil_op");
-    // Bundle checklist names DCR before review.
-    await expect(page.locator("#guidedStage h1")).toHaveText(
-      "This certification needs 2 test plans",
-    );
-    await page.locator("#guidedStageActions").getByText("Continue with plan 1").click();
-    await expect(page.locator("#guidedStage h1")).toHaveText("Here's the plan we resolved");
-    await page.locator("#guidedStageActions").getByText("Configure this plan").click();
-    await expect(page.locator("#guidedConfigForm")).toBeVisible();
-    await page.locator("#guidedCreateBtn").click();
-    await page.waitForURL("**/plan-detail.html?plan=plan-brazil-fapi");
-
-    // ── Leg 2: the banner offers DCR and links back into guided. ──
-    const banner = page.locator("#alsoRequiredBanner");
-    await expect(banner).toBeVisible();
-    await expect(banner).toContainText("Dynamic Client Registration");
-    await banner.locator("a").click();
-    await page.waitForURL("**/schedule-test.html*");
-
-    // Replay: role pre-answered, plan question shown.
-    await expect(page.locator("#guidedStage h1")).toContainText("Which certification plan");
-    await pickChoice(page, "dcr_brazil_op");
-
-    // R14: FAPI is already completed — DCR's back-reference must NOT
-    // re-offer it, so there is no bundle step and no checklist section.
-    await expect(page.locator("#guidedStage h1")).toHaveText("Here's the plan we resolved");
-    await expect(page.locator("#guidedStage .bundle-list")).toHaveCount(0);
-
-    // ── Leg 3: create DCR; the loop terminates with no further banner. ──
-    await page.locator("#guidedStageActions").getByText("Configure this plan").click();
-    await expect(page.locator("#guidedConfigForm")).toBeVisible();
-    await page.locator("#guidedCreateBtn").click();
-    await page.waitForURL("**/plan-detail.html?plan=plan-brazil-dcr");
-    await expect(page.locator("#planDetailHeader")).toContainText("plan-brazil-dcr");
-    await expect(page.locator("#alsoRequiredBanner")).toHaveCount(0);
-    expect(await page.evaluate(() => sessionStorage.getItem("oidf-also-required"))).toBeNull();
-  });
-});
-
 test.describe("schedule-test.html — guided hardening (review followup)", () => {
   test.afterEach(async ({ page }) => {
     expectNoUnmockedCalls(page);
+  });
+
+  test("the guided skeleton gives way to an error when the page init chain fails", async ({
+    page,
+  }) => {
+    await setupScheduleTestRoutes(page);
+    // The config-form adapter module is awaited by the init chain before the
+    // journey starts; its load failure rejects the chain.
+    await page.route("**/components/config-form-adapter.js", (route) => route.abort());
+    await page.goto("/schedule-test.html");
+
+    const stage = page.locator("#guidedStage");
+    await expect(stage.locator("cts-alert")).toContainText("Unable to load the guided setup");
+    await expect(stage).not.toHaveAttribute("aria-busy", "true");
+    await expect(stage.locator(".stage-skeleton")).toHaveCount(0);
   });
 
   test("guest viewer (isGuest) gets the sign-in prompt, not the create button (R6)", async ({
@@ -990,28 +1272,23 @@ test.describe("schedule-test.html — guided hardening (review followup)", () =>
     expect(await page.evaluate(() => sessionStorage.getItem("oidf-guided-recovery"))).toBeNull();
   });
 
-  test("wizard_preset full trail to a plan absent from the catalog dead-ends (R4+R13)", async ({
-    page,
-  }) => {
-    const preset = {
-      ecosystemId: "ksa",
-      answers: ["op", "pkjwt", "ksav2"],
-      completedPlanNames: [],
-    };
+  test("a trail resolving a plan absent from the catalog dead-ends (R4)", async ({ page }) => {
     await setupScheduleTestRoutes(page, {
       plans: [...MOCK_PLANS, MOCK_PLAN_NO_VARIANTS, ...MOCK_GUIDED_PLANS].filter(
         (p) => p.planName !== "fapi2-message-signing-final-test-plan",
       ),
     });
-    await page.goto(
-      "/schedule-test.html?wizard_preset=" + encodeURIComponent(JSON.stringify(preset)),
-    );
+    await page.goto("/schedule-test.html");
+
+    await pickChoice(page, "ksa");
+    await pickChoice(page, "op");
+    await pickChoice(page, "pkjwt");
+    await pickChoice(page, "ksav2");
 
     await expect(page.locator("#guidedStage h1")).toHaveText(
       "This path isn't available on this server",
     );
     await expect(page.locator("#guidedDeadEndEscape")).toBeVisible();
-    expect(new URL(page.url()).searchParams.get("wizard_preset")).toBeNull();
   });
 
   test("guided beforeunload fires when the config is dirty (positive case)", async ({ page }) => {
@@ -1026,37 +1303,5 @@ test.describe("schedule-test.html — guided hardening (review followup)", () =>
     const dialog = await dialogPromise;
     expect(dialog.type()).toBe("beforeunload");
     await dialog.accept();
-  });
-
-  test("a fresh ecosystem pick resets the completedPlanNames ledger (R14)", async ({ page }) => {
-    // Replay with DCR already completed, then backtrack to the ecosystem
-    // screen and start over: the FAPI plan's bundle must re-offer DCR.
-    const preset = {
-      ecosystemId: "open_finance_brazil",
-      answers: ["op"],
-      completedPlanNames: ["fapi1-advanced-final-brazil-dcr-test-plan"],
-    };
-    await setupScheduleTestRoutes(page);
-    await page.goto(
-      "/schedule-test.html?wizard_preset=" + encodeURIComponent(JSON.stringify(preset)),
-    );
-    await expect(page.locator("#guidedStage h1")).toContainText("Which certification plan");
-
-    // Backtrack to the ecosystem screen (chip idx -1), then walk fresh.
-    await page.locator("#guidedTrail .chip").first().click();
-    await expect(page.locator("#guidedStage h1")).toHaveText(
-      "Which ecosystem are you certifying for?",
-    );
-    await pickChoice(page, "open_finance_brazil");
-    await pickChoice(page, "op");
-    await pickChoice(page, "fapi1_brazil_op");
-
-    // The stale ledger is gone: DCR is offered again in the bundle.
-    await expect(page.locator("#guidedStage h1")).toHaveText(
-      "This certification needs 2 test plans",
-    );
-    await expect(page.locator("#guidedStage .bundle-list")).toContainText(
-      "Dynamic Client Registration",
-    );
   });
 });

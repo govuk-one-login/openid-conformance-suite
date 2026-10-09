@@ -356,9 +356,9 @@ async def run_test_module(moduledict, plan_id, test_info, test_time_taken, varia
                         os.environ['ACCOUNTS'] = 'test-mtls/a/' + alias + '/open-banking/v1.1/accounts'
                         os.environ['ACCOUNT_REQUEST'] = 'test/a/' + alias + '/open-banking/v1.1/account-requests'
                         os.environ['BRAZIL_CONSENT_REQUEST'] = 'test-mtls/a/' + alias + '/open-banking/consents/v3/consents'
-                        os.environ['BRAZIL_PAYMENTS_CONSENT_REQUEST'] = 'test-mtls/a/' + alias + '/open-banking/payments/v4/consents'
+                        os.environ['BRAZIL_PAYMENTS_CONSENT_REQUEST'] = 'test-mtls/a/' + alias + '/open-banking/payments/v5/consents'
                         os.environ['BRAZIL_ACCOUNTS_ENDPOINT'] = 'test-mtls/a/' + alias + '/open-banking/accounts/v2/accounts'
-                        os.environ['BRAZIL_PAYMENT_INIT_ENDPOINT'] = 'test-mtls/a/' + alias + '/open-banking/payments/v4/pix/payments'
+                        os.environ['BRAZIL_PAYMENT_INIT_ENDPOINT'] = 'test-mtls/a/' + alias + '/open-banking/payments/v5/pix/payments'
 
                         os.environ['FAPI_PROFILE'] = profile
                         if 'fapi_auth_request_method' in variant.keys() and variant['fapi_auth_request_method']:
@@ -409,6 +409,13 @@ async def run_test_module(moduledict, plan_id, test_info, test_time_taken, varia
         except Exception as e:
             traceback.print_exc()
             print('Exception: Test {} {} failed to run to completion: {}'.format(module_with_variants, module_id, e))
+            # Propagate any nested op_plan results even though this module failed. The nested plan
+            # ran to completion and its result zip was exported and kept, so its results must be
+            # analysed like any other - unlike the ServerUnavailableError path above, there is no
+            # retry that would re-run it under a new plan id and double-count it. Without this, an
+            # rp-against-op pairing reports the driver plan's results only when the outer client
+            # test module happens to reach FINISHED rather than INTERRUPTED, which is a race.
+            plan_results.extend(attempt_plan_results)
             module_info['error'] = str(e)
             record_module_did_not_complete(module_with_variants)
             break
@@ -1211,13 +1218,17 @@ async def main():
             test = plan_obj["test"]
             modules = test.get("modules", [])
             module_str = ",".join(modules) if modules else test["test_name"]
+            configs = os.path.basename(config)
             op_test = plan_obj.get("op_test")
             if op_test:
+                op_config = op_test.get("config_file")
+                if op_config and os.path.basename(op_config) != configs:
+                    configs += " / " + os.path.basename(op_config)
                 op_modules = op_test.get("modules", [])
                 op_str = ",".join(op_modules) if op_modules else op_test["test_name"]
-                print("{:3d}. {} {{{}}}".format(plan_obj["plan_number"], module_str, op_str))
+                print("{:3d}. {} {{{}}} [{}]".format(plan_obj["plan_number"], module_str, op_str, configs))
             else:
-                print("{:3d}. {}".format(plan_obj["plan_number"], module_str))
+                print("{:3d}. {} [{}]".format(plan_obj["plan_number"], module_str, configs))
         sys.exit(0)
 
     # Parse --rerun filter
@@ -1439,11 +1450,6 @@ async def main():
             untested_test_modules.remove(m)
             continue
 
-        #we don't have automated tests for SSF tests
-        if re.match(r'(openid-ssf-.*)',m):
-            untested_test_modules.remove(m)
-            continue
-
         # We have automated OID4VCI issuer tests, but not comprehensive
         # automated OID4VCI wallet tests, so exclude wallet modules here.
         if re.match(r'oid4vci-.*-wallet-', m):
@@ -1463,8 +1469,8 @@ async def main():
             untested_test_modules.remove(m)
             continue
 
-        if m == 'fapi1-advanced-final-brazil-ensure-encryption-required':
-            # this module is now only used for OPIN (for which we don't have a mock provider to test against), and only until they switch to the new security profile, expected to be in summer 2024
+        if re.match(r'fapi2-security-profile-final-grant-management-', m):
+            # There is still no reference implementation for the grant management spec implemented
             untested_test_modules.remove(m)
             continue
 
@@ -1478,6 +1484,7 @@ async def main():
         ekyc_test = re.match(r'ekyc-server-', m)
         authzen_test = re.match(r'authzen-pdp-', m)
         federation_test = re.match(r'openid-federation-', m)
+        ssf_test = all_test_modules[m]['profile'] in ['OIDSSF']
         fapi1r = all_test_modules[m]['profile'] in ['FAPI-R']
         fapi1 = all_test_modules[m]['profile'] in ['FAPI1-Advanced-Final']
         oidcc = all_test_modules[m]['profile'] in ['OIDCC']
@@ -1501,26 +1508,42 @@ async def main():
                 continue
         elif show_untested == 'server-oidc-provider':
             # Only run server test, ignore all client/CIBA test, plus we don't run the FAPI tests against oidc provider
-            if fapi1r or fapi1 or fapi2 or ciba_op_test or client_test or ekyc_test or authzen_test or oid4vp or oid4vci or federation_test:
+            if fapi1r or fapi1 or fapi2 or ciba_op_test or client_test or ekyc_test or authzen_test or oid4vp or oid4vci or federation_test or ssf_test:
                 untested_test_modules.remove(m)
                 continue
         elif show_untested == 'oidcc':
             if not oidcc:
                 untested_test_modules.remove(m)
                 continue
-            # ignore client/CIBA/logout/ekyc/authzen/federation tests (separate jobs)
-            if client_test or ciba_op_test or rp_initiated_logout or ekyc_test or authzen_test or federation_test:
+            # ignore client/CIBA/logout/ekyc/authzen/federation/ssf tests (separate jobs)
+            if client_test or ciba_op_test or rp_initiated_logout or ekyc_test or authzen_test or federation_test or ssf_test:
                 untested_test_modules.remove(m)
                 continue
         elif show_untested == 'fapi-authlete':
             # ignore client/CIBA/logout/ekyc/authzen/federation tests (separate jobs)
             # ignore oidcc (separate oidcc_test job) and vp (separate vc_test job)
             # we've not yet setup fapi2 brazil dcr or uk test runs
-            if client_test or ciba_op_test or rp_initiated_logout or ekyc_test or authzen_test or federation_test or fapi2id2 or (fapi2 and (brazildcr or obuk)) or oid4vp or oid4vci or oidcc:
+            if client_test or ciba_op_test or rp_initiated_logout or ekyc_test or authzen_test or federation_test or ssf_test or fapi2id2 or (fapi2 and (brazildcr or obuk)) or oid4vp or oid4vci or oidcc:
+                untested_test_modules.remove(m)
+                continue
+            # The KSA-specific FAPI2 OP modules have no server to run against in CI. Unlike
+            # connectid_au and cbuae, there is no Authlete config for the FAPI2 KSA profile
+            # (only FAPI1, authlete-fapi1-final-mtls-sama.json), so no full
+            # fapi2-message-signing-final-test-plan[fapi_profile=ksa] run exists - the only KSA
+            # FAPI2 coverage is the RP-against-OP pairings, which pin a single positive driver
+            # module. These modules cannot simply be added to a pairing: they are negative tests
+            # that expect an 'invalid_request_object' error, but our emulated OP surfaces the
+            # ConditionError text as the 'error' value instead, so EnsurePARInvalidRequestObjectError
+            # would fail. Covering them for real needs the OP to raise a proper OAuth error.
+            if re.match(r'fapi2-security-profile-final-ksa-', m):
+                untested_test_modules.remove(m)
+                continue
+            # we run the AU-CDR happy path op-against-rp, but not the CDR-specific negative/amendment modules
+            if re.match(r'fapi2-security-profile-final-cdr-', m):
                 untested_test_modules.remove(m)
                 continue
         elif show_untested == 'server-panva':
-            if ekyc_test or authzen_test or ciba_op_test or fapi1r or client_test or brazildcr or fapi1 or fapi2 or oidcc or oid4vp or oid4vci or federation_test:
+            if ekyc_test or authzen_test or ciba_op_test or fapi1r or client_test or brazildcr or fapi1 or fapi2 or oidcc or oid4vp or oid4vci or federation_test or ssf_test:
                 untested_test_modules.remove(m)
                 continue
         elif show_untested == 'ekyc':
@@ -1532,14 +1555,14 @@ async def main():
                 untested_test_modules.remove(m)
                 continue
             if (
-                # empower has been down for a few days; the subject/resource/action
-                # search tests are disabled in run-tests.sh, so don't flag them as untested
-                re.match(r'authzen-pdp-interop-subject-search-', m)
-                or re.match(r'authzen-pdp-interop-resource-search-', m)
-                or re.match(r'authzen-pdp-interop-action-search-', m)
                 # no implementations support authentication yet
-                or re.match(r'authzen-pdp-evaluation-invalid-credentials-returns-401', m)
+                re.match(r'authzen-pdp-evaluation-invalid-credentials-returns-401', m)
                 or re.match(r'authzen-pdp-evaluation-missing-credentials-returns-401', m)
+                # evaluations_semantic is an OPTIONAL request option, so these modules are only
+                # in authzen-pdp-evaluations-comprehensive-test-plan, which CI does not run
+                or re.match(r'authzen-pdp-evaluations-deny-on-first-deny', m)
+                or re.match(r'authzen-pdp-evaluations-permit-on-first-permit', m)
+                or re.match(r'authzen-pdp-evaluations-unknown-semantic-value', m)
             ):
                 untested_test_modules.remove(m)
                 continue
@@ -1555,8 +1578,52 @@ async def main():
                 untested_test_modules.remove(m)
                 continue
         elif show_untested == 'all-except-logout':
-            # we don't run the rp initiated logout tests against Authlete
-            if rp_initiated_logout:
+            # we don't run the rp initiated logout tests against Authlete; SSF has its own job
+            if rp_initiated_logout or ssf_test:
+                untested_test_modules.remove(m)
+                continue
+        elif show_untested == 'ssf':
+            if not ssf_test:
+                untested_test_modules.remove(m)
+                continue
+            # Suite-vs-suite pairings cannot host these modules, see makeSsfTests in
+            # .gitlab-ci/run-tests.sh:
+            #  - the emulated transmitter grades an unparsable body as a receiver failure, keeps
+            #    one stream per receiver (no second stream, no per-stream poll endpoint_url) and
+            #    answers status updates only under the default profile;
+            #  - the emulated receiver acknowledges every push, uses the stream it created,
+            #    re-authenticates on no 401 and ends its modules right after the verification,
+            #    so the receiver modules that need a rejection, an abandoned stream, a token
+            #    refresh or a long-lived stream have no counterpart.
+            ssf_modules_without_pairing = {
+                "openid-ssf-stream-subject-control",
+                "openid-ssf-transmitter-poll-endpoint-url-unique-per-stream",
+                "openid-ssf-stream-control-error-create-stream-with-broken-input",
+                "openid-ssf-stream-control-error-create-stream-with-duplicate-config",
+                "openid-ssf-stream-control-error-read-status-of-unknown-stream",
+                "openid-ssf-transmitter-stream-verification-error-unknown-stream",
+                "openid-ssf-transmitter-stream-verification-error-invalid-body",
+                "openid-ssf-stream-control-error-update-stream-with-invalid-token",
+                "openid-ssf-stream-control-error-update-stream-with-invalid-body",
+                "openid-ssf-stream-control-error-update-unknown-stream",
+                "openid-ssf-stream-control-error-replace-stream-with-invalid-body",
+                "openid-ssf-stream-control-error-replace-stream-with-invalid-token",
+                "openid-ssf-stream-control-error-replace-unknown-stream",
+                "openid-ssf-transmitter-paused-stream-holds-events",
+                "openid-ssf-transmitter-disabled-stream-drops-events",
+                "openid-ssf-receiver-stream-status-update",
+                "openid-ssf-receiver-unsolicited-stream-verification",
+                "openid-ssf-receiver-stream-supported-events",
+                "openid-ssf-receiver-invalid-set-rejection",
+                "openid-ssf-receiver-verification-wrong-state",
+                "openid-ssf-receiver-verification-wrong-subject",
+                "openid-ssf-receiver-redelivered-set",
+                "openid-ssf-receiver-removed-subject-event",
+                "openid-ssf-receiver-access-token-expiry",
+                "openid-ssf-receiver-stream-issuer-mismatch",
+                "openid-ssf-receiver-transmitter-initiated-status-change",
+            }
+            if m in ssf_modules_without_pairing:
                 untested_test_modules.remove(m)
                 continue
         elif show_untested == 'vc':
@@ -1573,6 +1640,18 @@ async def main():
         elif show_untested == 'ciba':
             # Only run server test, therefore ignore all ciba test
             if not ciba_op_test:
+                untested_test_modules.remove(m)
+                continue
+            ciba_ofbr_op_modules_incompatible_with_rp_ci = {
+                "fapi-ciba-id1-ensure-authorization-request-with-invalid-login-hint-fails-for-brazil",
+                "fapi-ciba-id1-ensure-authorization-request-with-url-binding-message-warns-for-brazil",
+                "fapi-ciba-id1-ensure-authorization-request-with-user-code-fails-for-brazil",
+                "fapi-ciba-id1-ensure-requested-expiry-negative-fails-for-brazil",
+                "fapi-ciba-id1-ensure-requested-expiry-zero-fails-for-brazil"
+            }
+            # These modules deliberately send requests that the OFBR RP test correctly rejects,
+            # so they cannot be exercised by pairing the OP and RP test suites in CI.
+            if m in ciba_ofbr_op_modules_incompatible_with_rp_ci:
                 untested_test_modules.remove(m)
                 continue
             ciba_connectid_op_modules_promoted_to_ci = {

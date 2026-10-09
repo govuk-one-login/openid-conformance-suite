@@ -16,12 +16,13 @@ import net.openid.conformance.plan.TestPlan;
 		AuthzenPDPEvaluationsBatchWithFullySpecifiedEvaluationsTest.class,
 		AuthzenPDPEvaluationsBatchWithContextInheritanceTest.class,
 		AuthzenPDPEvaluationsEvaluationLevelErrorsTest.class,
-		// evaluations_semantic option (Section 7.1.2.1)
-		AuthzenPDPEvaluationsDefaultSemanticIsExecuteAllTest.class,
+		// evaluations_semantic option (Section 7.1.2.1). The execute_all default is what the
+		// fixture-decisions module above already relies on; this one asks for it explicitly.
+		// The short-circuiting semantics are OPTIONAL for a PDP to support, so requiring them
+		// (or requiring an unknown value to be rejected, which presupposes the option is
+		// implemented) would fail conformant PDPs that omit the feature; they are covered by
+		// AuthzenPDPEvaluationsComprehensiveTestPlan instead.
 		AuthzenPDPEvaluationsExecuteAllExplicitTest.class,
-		AuthzenPDPEvaluationsDenyOnFirstDenyTest.class,
-		AuthzenPDPEvaluationsPermitOnFirstPermitTest.class,
-		AuthzenPDPEvaluationsUnknownSemanticValueTest.class,
 		// Per-eval overrides top-level defaults (Section 7.1.1.1)
 		AuthzenPDPEvaluationsPerEvalOverridesDefaultTest.class,
 		// Missing subject everywhere returns decision-false evaluation (Cert Profile 3.4.1)

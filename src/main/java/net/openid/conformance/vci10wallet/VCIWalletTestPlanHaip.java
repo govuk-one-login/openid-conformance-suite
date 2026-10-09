@@ -10,6 +10,9 @@ import net.openid.conformance.fapi2spfinal.FAPI2SPFinalClientTestEnsureJarmWithI
 import net.openid.conformance.fapi2spfinal.FAPI2SPFinalClientTestEnsureJarmWithoutAudFails;
 import net.openid.conformance.fapi2spfinal.FAPI2SPFinalClientTestEnsureJarmWithoutExpFails;
 import net.openid.conformance.fapi2spfinal.FAPI2SPFinalClientTestEnsureJarmWithoutIssFails;
+import net.openid.conformance.fapi2spfinal.FAPI2SPFinalClientTestGrantManagementHappyPath;
+import net.openid.conformance.fapi2spfinal.FAPI2SPFinalClientTestGrantManagementInvalidGrantIdFails;
+import net.openid.conformance.fapi2spfinal.FAPI2SPFinalClientTestGrantManagementQueryAndRevoke;
 import net.openid.conformance.fapi2spfinal.FAPI2SPFinalClientTestInvalidAlternateAlg;
 import net.openid.conformance.fapi2spfinal.FAPI2SPFinalClientTestInvalidAud;
 import net.openid.conformance.fapi2spfinal.FAPI2SPFinalClientTestInvalidExpiredExp;
@@ -20,7 +23,6 @@ import net.openid.conformance.fapi2spfinal.FAPI2SPFinalClientTestInvalidMissingI
 import net.openid.conformance.fapi2spfinal.FAPI2SPFinalClientTestInvalidMissingNonce;
 import net.openid.conformance.fapi2spfinal.FAPI2SPFinalClientTestInvalidNonce;
 import net.openid.conformance.fapi2spfinal.FAPI2SPFinalClientTestInvalidNullAlg;
-import net.openid.conformance.fapi2spfinal.FAPI2SPFinalClientTestInvalidOpenBankingIntentId;
 import net.openid.conformance.fapi2spfinal.FAPI2SPFinalClientTestInvalidSecondaryAud;
 import net.openid.conformance.fapi2spfinal.FAPI2SPFinalClientTestValidAudAsArray;
 import net.openid.conformance.plan.PublishTestPlan;
@@ -34,11 +36,11 @@ import net.openid.conformance.variant.FAPI2SenderConstrainMethod;
 import net.openid.conformance.variant.FAPIClientType;
 import net.openid.conformance.variant.FAPIResponseMode;
 import net.openid.conformance.variant.VCI1FinalCredentialFormat;
-import net.openid.conformance.variant.VCIAuthorizationCodeFlowVariant;
 import net.openid.conformance.variant.VCICredentialEncryption;
 import net.openid.conformance.variant.VCICredentialIssuanceMode;
 import net.openid.conformance.variant.VCICredentialOfferParameterVariant;
 import net.openid.conformance.variant.VCIGrantType;
+import net.openid.conformance.variant.VCIWalletAuthorizationCodeFlowVariant;
 import net.openid.conformance.variant.VariantSelection;
 
 import java.util.ArrayList;
@@ -131,7 +133,7 @@ public class VCIWalletTestPlanHaip implements TestPlan {
 				// VCI variants are plan-level context — FAPI2SP modules don't declare them
 				Set.of(VCIGrantType.class, VCICredentialEncryption.class, VCICredentialIssuanceMode.class,
 					VCI1FinalCredentialFormat.class, VCICredentialOfferParameterVariant.class,
-					VCIAuthorizationCodeFlowVariant.class)
+					VCIWalletAuthorizationCodeFlowVariant.class)
 			)
 		);
 	}
@@ -164,8 +166,12 @@ public class VCIWalletTestPlanHaip implements TestPlan {
 		modules.remove(FAPI2SPFinalClientTestEnsureJarmSignatureAlgIsNotNone.class);
 
 		// Profile-incompatible
-		modules.remove(FAPI2SPFinalClientTestInvalidOpenBankingIntentId.class); // openbanking_uk only
 		modules.remove(FAPI2SPFinalClientRefreshTokenTest.class);               // openbanking_brazil / cbuae only
+
+		// Grant management is not offered for the VCI profiles, so these can never generate here
+		modules.remove(FAPI2SPFinalClientTestGrantManagementHappyPath.class);
+		modules.remove(FAPI2SPFinalClientTestGrantManagementQueryAndRevoke.class);
+		modules.remove(FAPI2SPFinalClientTestGrantManagementInvalidGrantIdFails.class);
 
 		return modules;
 	}
@@ -173,10 +179,15 @@ public class VCIWalletTestPlanHaip implements TestPlan {
 	@Override
 	public List<String> certificationProfileName(VariantSelection variantSelection) {
 		String credentialFormat = variantSelection.getVariantParameterValue(VCI1FinalCredentialFormat.class);
-		String codeFlowVariant = variantSelection.getVariantParameterValue(VCIAuthorizationCodeFlowVariant.class);
+		String codeFlowVariant = variantSelection.getVariantParameterValue(VCIWalletAuthorizationCodeFlowVariant.class);
 		String credentialOfferVariant = variantSelection.getVariantParameterValue(VCICredentialOfferParameterVariant.class);
 
-		if (credentialOfferVariant != null) {
+		// A wallet-initiated flow has no credential offer, so the offer variant is not applicable
+		// there (see @VariantNotApplicableWhen on AbstractVCIWalletTest). The selection still carries
+		// the parameter's value because the modules read it unconditionally, so it is left out of
+		// the name here rather than relied on being absent.
+		boolean walletInitiated = VCIWalletAuthorizationCodeFlowVariant.WALLET_INITIATED.toString().equals(codeFlowVariant);
+		if (credentialOfferVariant != null && !walletInitiated) {
 			return List.of(String.format("%s %s %s %s %s", "OID4VCI-1.0-FINAL+HAIP-1.0-FINAL", "Wallet", credentialFormat, codeFlowVariant, credentialOfferVariant));
 		}
 		return List.of(String.format("%s %s %s %s", "OID4VCI-1.0-FINAL+HAIP-1.0-FINAL", "Wallet", credentialFormat, codeFlowVariant));

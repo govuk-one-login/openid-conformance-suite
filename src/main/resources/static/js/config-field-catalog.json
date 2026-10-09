@@ -28,7 +28,7 @@
     },
     {
       "key": "ssf",
-      "title": "SSF Transmitter",
+      "title": "Shared Signals (SSF)",
       "fields": [
         {
           "key": "ssf.transmitter.issuer",
@@ -52,13 +52,7 @@
           "key": "ssf.transmitter.access_token",
           "label": "Transmitter access_token",
           "type": "string",
-          "tooltip": "Access token to use in SSF request. This may be left empty, in which case the request will not contain an access token."
-        },
-        {
-          "key": "ssf.transmitter.push_endpoint",
-          "label": "Push Endpoint URL",
-          "type": "string",
-          "tooltip": "Receiver endpoint URL to push events to on PUSH delivery mode."
+          "tooltip": "Static access token for SSF requests: in transmitter tests the token the suite presents to the transmitter; in receiver tests (static auth mode) the pre-shared token the receiver must present. May be left empty - transmitter-test requests then carry no token, receiver tests generate a random one."
         },
         {
           "key": "ssf.stream.audience",
@@ -70,20 +64,14 @@
           "key": "ssf.subjects.valid",
           "label": "SSF valid SubjectId",
           "type": "object",
-          "tooltip": "Existing RFC 9493 SubjectId to generate SSF events for. The SubjectId must be valid according to RFC 9493 Subject Identifiers for Security Event Tokens. For example, {\"format\":\"email\", \"email\":\"foo@example.com\"}"
-        },
-        {
-          "key": "ssf.subjects.invalid",
-          "label": "SSF invalid SubjectId",
-          "type": "object",
-          "tooltip": "Non existing RFC 9493 SubjectId to generate events. The SubjectId must be valid according to RFC 9493 Subject Identifiers for Security Event Tokens."
+          "tooltip": "Existing RFC 9493 SubjectId(s) the receiver knows, to generate SSF events for: a single SubjectId object or a JSON list of them. Each SubjectId must be valid according to RFC 9493 Subject Identifiers for Security Event Tokens. For the CAEP Interop Profile the list must contain at least one 'email' and one 'iss_sub' SubjectId (section 2.5); 'complex' SubjectIds (SSF section 3.3) are used as well, and a receiver that rejects their events is reported as a warning only, since draft-01 of the profile does not list Complex Subjects. Modules that need a single subject use the first 'email' or 'iss_sub' entry. For example, [{\"format\":\"email\", \"email\":\"foo@example.com\"}, {\"format\":\"iss_sub\", \"iss\":\"https://idp.example.com\", \"sub\":\"1234\"}]"
         }
       ]
     },
     {
       "key": "credential_issuer",
       "title": "Credential Issuer",
-      "intro": "For mdoc credentials in OpenID4VP verifier tests, the test suite signs with a document signer certificate issued by its own [mdoc IACA root certificate](/mdoc-iaca-root.pem) — configure that certificate as a trust anchor in the verifier under test. The signing JWK configured below is used for SD-JWT VC credentials and for OpenID4VCI mdoc issuance.",
+      "intro": "For mdoc credentials — both in OpenID4VP verifier tests and in OpenID4VCI wallet tests — the test suite signs with a document signer certificate issued by its own [mdoc IACA root certificate](/mdoc-iaca-root.pem) — configure that certificate as a trust anchor in the verifier or wallet under test. The signing JWK configured below is used for SD-JWT VC credentials only.",
       "fields": [
         {
           "key": "vci.credential_issuer_url",
@@ -95,19 +83,31 @@
           "key": "credential.signing_jwk",
           "label": "Signing JWK",
           "type": "object",
-          "tooltip": "Signing key to be used for issuing credentials, in JWK format. Note that the JWK must also contain the signing certificate chain in the x5c claim."
+          "tooltip": "Signing key to be used for issuing SD-JWT VC credentials, in JWK format. Note that the JWK must also contain the signing certificate chain in the x5c claim. It is not used for mdoc credentials — the test suite always signs those with its own document signer certificate, issued under its mdoc IACA root certificate (served at /mdoc-iaca-root.pem)."
         },
         {
           "key": "credential.trust_anchor_pem",
           "label": "Credential Trust Anchor",
           "type": "string",
-          "tooltip": "The trust anchor certificate for verifying the SD-JWT credential x5c chain, as a PEM certificate."
+          "tooltip": "The trust anchor certificate for verifying the credential's certificate chain, as a PEM certificate: for SD-JWT credentials the x5c chain, for mdoc credentials the IACA root for the issuerAuth x5chain (used when no VICAL is supplied - a VICAL takes precedence)."
         },
         {
           "key": "credential.status_list_trust_anchor_pem",
           "label": "Status List Trust Anchor",
           "type": "string",
           "tooltip": "The trust anchor certificate for verifying the status list token x5c chain, as a PEM certificate."
+        },
+        {
+          "key": "credential.vical",
+          "label": "VICAL",
+          "type": "string",
+          "tooltip": "Optional base64-encoded signed VICAL (ISO/IEC 18013-5 Verified Issuer Certificate Authority List). If supplied, the suite checks that mdoc credentials chain to an IACA certificate listed in the VICAL (taking precedence over the 'Credential Trust Anchor'); in the VP verifier tests the suite instead checks its own mdoc signing chain is covered by the VICAL, as a verifier trusting the VICAL is otherwise expected to reject the presented credentials. Only one of 'VICAL' and 'VICAL URL' may be supplied."
+        },
+        {
+          "key": "credential.vical_url",
+          "label": "VICAL URL",
+          "type": "string",
+          "tooltip": "Optional HTTPS URL to fetch a signed VICAL (ISO/IEC 18013-5 Verified Issuer Certificate Authority List) from. If supplied, the suite checks that mdoc credentials chain to an IACA certificate listed in the VICAL; in the VP verifier tests the suite instead checks its own mdoc signing chain is covered by the VICAL. Only one of 'VICAL' and 'VICAL URL' may be supplied."
         },
         {
           "key": "vci.credential_configuration_id",
@@ -168,7 +168,7 @@
           "key": "server.authorization_endpoint",
           "label": "authorization_endpoint",
           "type": "string",
-          "tooltip": "Full URL to server's authorization endpoint. When testing a wallet use 'openid4vp://' or similar."
+          "tooltip": "Full URL to server's authorization endpoint. When testing a wallet use 'openid4vp://', 'haip-vp://' or similar."
         },
         {
           "key": "server.token_endpoint",
@@ -264,7 +264,13 @@
           "key": "pdp.jwks",
           "label": "PDP JWK Set",
           "type": "object",
-          "tooltip": "PDP's public signing key(s) in JSON Web Key Set format (must begin with { &quot;keys&quot;: [ ). Used to verify the signature of the discovery metadata 'signed_metadata' JWT. OPTIONAL; only needed when the PDP exposes signed_metadata and you want its signature verified."
+          "tooltip": "PDP's public signing key(s) in JSON Web Key Set format (must begin with { &quot;keys&quot;: [ ). Used to verify the signature of the discovery metadata 'signed_metadata' JWT. REQUIRED when the PDP's discovery metadata contains 'signed_metadata' — the test fails without it; leave blank otherwise."
+        },
+        {
+          "key": "pdp.metadata_issuer",
+          "label": "Signed Metadata Issuer",
+          "type": "string",
+          "tooltip": "Expected 'iss' claim of the discovery metadata 'signed_metadata' JWT. OPTIONAL; set this when a third party, rather than the PDP itself, attests to the signed metadata. Leave blank to require that 'iss' matches the PDP Identifier."
         }
       ]
     },
@@ -324,13 +330,25 @@
           "key": "client.dcql",
           "label": "dcql",
           "type": "object",
-          "tooltip": "The DCQL (Digital Credentials Query Language) to use in dcql_query parameter in authorization request"
+          "tooltip": "The DCQL (Digital Credentials Query Language) to use in dcql_query parameter in authorization request. In the wallet tests this is only needed when the Credential Type variant is 'custom'; for the other credential types the conformance suite uses its own query."
         },
         {
           "key": "client.verifier_info",
           "label": "verifier_info",
           "type": "array",
           "tooltip": "verifier_info (an array of attestation objects, as per OpenID4VP) to include in the authorization request. Can be left empty if not needed."
+        },
+        {
+          "key": "client.rical",
+          "label": "RICAL",
+          "type": "string",
+          "tooltip": "Optional base64-encoded signed RICAL (ISO/IEC 18013-5 Reader Identity Certificate Authority List). In the verifier tests the suite checks that the verifier's request object signing certificate chains to a reader CA listed in the RICAL (taking precedence over the 'Request Object Trust Anchor'); in the wallet tests the suite checks its own request signing certificate is covered by the RICAL, as a wallet trusting the RICAL is otherwise expected to reject the request. Only one of 'RICAL' and 'RICAL URL' may be supplied."
+        },
+        {
+          "key": "client.rical_url",
+          "label": "RICAL URL",
+          "type": "string",
+          "tooltip": "Optional HTTPS URL to fetch a signed RICAL (ISO/IEC 18013-5 Reader Identity Certificate Authority List) from. In the verifier tests the suite checks that the verifier's request object signing certificate chains to a reader CA listed in the RICAL; in the wallet tests the suite checks its own request signing certificate is covered by the RICAL. Only one of 'RICAL' and 'RICAL URL' may be supplied."
         },
         {
           "key": "client.redirect_uri",
@@ -355,6 +373,12 @@
           "label": "organization jwks",
           "type": "object",
           "tooltip": "Organizations's BRSEAL private signing key in JSON Web Key Set format, to be used to sign API requests to the payment consent creation/payment initiation endpoints. This key must be for the organization listed in the client's TLS certificate subjectdn. Only required if 'scope' contains 'payments'."
+        },
+        {
+          "key": "client.brazil_ciba_maximum_expiry",
+          "label": "Brazil CIBA maximum expiry",
+          "type": "string",
+          "tooltip": "Maximum validity period, in seconds, for approval of the consent or device binding under the Open Finance Brasil product or service rule being tested. If omitted, the suite uses 86400 seconds as a ceiling but permits a lower product-specific expires_in value."
         },
         {
           "key": "client.client_secret_jwt_alg",
@@ -459,6 +483,12 @@
           "type": "string",
           "enum": ["PS256", "ES256", "EdDSA", "Ed25519"],
           "tooltip": "JWS algorithm for signing DPoP proofs"
+        },
+        {
+          "key": "client.use_mtls_endpoint_aliases",
+          "label": "Use mTLS Endpoint Aliases",
+          "type": "boolean",
+          "tooltip": "When true, the client is expected to use the mTLS endpoint aliases (mtls_endpoint_aliases) for all requests, even when not using mTLS client authentication (e.g. private_key_jwt). Corresponds to the use_mtls_endpoint_aliases client metadata defined in FAPI2-Security-Profile-Final Section 5.2.2.1.1, which extends the mutual-TLS endpoint aliasing mechanism from RFC 8705 to client metadata."
         }
       ]
     },
@@ -737,6 +767,12 @@
           "label": "brazilCnpj",
           "type": "string",
           "tooltip": "The 'CNPJ' value to be used in the consent creation request. At least one of CPF or CNPJ must be supplied."
+        },
+        {
+          "key": "resource.brazilLoggedUserName",
+          "label": "Logged-in user name",
+          "type": "string",
+          "tooltip": "Optional name to send as data.loggedUser.name in the consent creation request (maximum 50 characters). Required for corporate (PJ) customers using CIBA under Consent API v3.4.0. Supply brazilCpf when providing a name. Leave blank to omit the name."
         },
         {
           "key": "consent.productType",

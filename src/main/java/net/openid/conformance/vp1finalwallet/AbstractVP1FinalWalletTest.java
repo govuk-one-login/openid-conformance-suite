@@ -10,6 +10,7 @@ import jakarta.servlet.http.HttpSession;
 import net.openid.conformance.condition.Condition;
 import net.openid.conformance.condition.Condition.ConditionResult;
 import net.openid.conformance.condition.as.AddVP1FinalDCQLVPTokenToAuthorizationEndpointResponseParams;
+import net.openid.conformance.condition.as.CheckDCQLQueryCredentialFormatMatchesTestConfiguration;
 import net.openid.conformance.condition.as.CheckForUnexpectedClaimsInBindingJwt;
 import net.openid.conformance.condition.as.CheckForUnexpectedParametersInBindingJwtHeader;
 import net.openid.conformance.condition.as.CreateAuthorizationEndpointResponseParams;
@@ -74,10 +75,20 @@ import net.openid.conformance.condition.client.EnsureStatusListTrustAnchorConfig
 import net.openid.conformance.condition.client.EnsureIncomingRequestContentTypeIsFormUrlEncoded;
 import net.openid.conformance.condition.client.EnsureIncomingUrlQueryIsEmpty;
 import net.openid.conformance.condition.client.EnsureMdocDeviceSignedElementsEmpty;
+import net.openid.conformance.condition.client.EnsureMdocAgeInYearsConsistentWithBirthDate;
+import net.openid.conformance.condition.client.EnsureMdocAgeOverElementsConsistentWithBirthDate;
+import net.openid.conformance.condition.client.EnsureMdocMdlElementValuesAreValid;
+import net.openid.conformance.condition.client.ValidateMdocMsoValidityInfoTimestamps;
+import net.openid.conformance.condition.client.EnsureMdocPhotoIdElementValuesAreValid;
+import net.openid.conformance.condition.client.EnsureMdocPidElementValuesAreValid;
+import net.openid.conformance.condition.client.EnsurePresentedMdocMdlElementsAreDefined;
+import net.openid.conformance.condition.client.EnsurePresentedMdocPhotoIdElementsAreDefined;
+import net.openid.conformance.condition.client.EnsurePresentedMdocPidElementsAreDefined;
 import net.openid.conformance.condition.client.ExtractAuthorizationEndpointResponse;
 import net.openid.conformance.condition.client.ExtractAuthorizationEndpointResponseFromFormBody;
 import net.openid.conformance.condition.client.ExtractBrowserApiAuthorizationEndpointResponse;
 import net.openid.conformance.condition.client.ExtractDCQLQueryFromClientConfiguration;
+import net.openid.conformance.condition.client.LoadBuiltInDcqlQuery;
 import net.openid.conformance.condition.client.ExtractJWKsFromStaticClientConfiguration;
 import net.openid.conformance.condition.client.ExtractSecondJWKsFromClientConfiguration;
 import net.openid.conformance.condition.client.ExtractVP1FinalBrowserApiResponse;
@@ -89,7 +100,10 @@ import net.openid.conformance.condition.client.ParseCredentialAsMdoc;
 import net.openid.conformance.condition.client.ParseCredentialAsSdJwtKb;
 import net.openid.conformance.condition.client.RegisterCredentialTrustAnchor;
 import net.openid.conformance.condition.client.RegisterStatusListTrustAnchor;
+import net.openid.conformance.sequence.client.SetupRicalFromConfiguration;
+import net.openid.conformance.sequence.client.SetupVicalFromConfiguration;
 import net.openid.conformance.condition.client.SerializeRequestObjectWithNullAlgorithm;
+import net.openid.conformance.condition.client.ValidateConfiguredClientCertificatesAgainstRical;
 import net.openid.conformance.condition.client.SetAuthorizationEndpointRequestResponseMode;
 import net.openid.conformance.condition.client.SetAuthorizationEndpointRequestResponseTypeToVpToken;
 import net.openid.conformance.condition.client.SetClient2IdToIncludeClientIdScheme;
@@ -128,6 +142,7 @@ import net.openid.conformance.condition.common.CreateRandomBrowserApiSubmitUrl;
 import net.openid.conformance.condition.common.CreateRandomRequestUriWithoutFragment;
 import net.openid.conformance.condition.common.EnsureIncomingTls12WithSecureCipherOrTls13;
 import net.openid.conformance.condition.common.EnsureIncomingTls13;
+import net.openid.conformance.condition.rs.EnsureIncomingRequestMethodIsGet;
 import net.openid.conformance.condition.rs.EnsureIncomingRequestMethodIsPost;
 import net.openid.conformance.sequence.AbstractConditionSequence;
 import net.openid.conformance.sequence.ConditionSequence;
@@ -154,14 +169,17 @@ import java.util.concurrent.TimeUnit;
 @VariantParameters({
 	VPProfile.class,
 	VP1FinalWalletCredentialFormat.class,
+	VP1FinalWalletCredentialType.class,
 	VP1FinalWalletClientIdPrefix.class,
 	VP1FinalWalletResponseMode.class,
 	VP1FinalWalletRequestMethod.class
 })
 @ConfigurationFields({
 	"client.jwks",
-	"client.dcql",
 	"client.verifier_info"
+})
+@VariantConfigurationFields(parameter = VP1FinalWalletCredentialType.class, value = "custom", configurationFields = {
+	"client.dcql"
 })
 @VariantConfigurationFields(parameter = VP1FinalWalletClientIdPrefix.class, value = "decentralized_identifier", configurationFields = {
 	"client.client_id"
@@ -170,7 +188,13 @@ import java.util.concurrent.TimeUnit;
 	"client.client_id"
 })
 @VariantConfigurationFields(parameter = VP1FinalWalletClientIdPrefix.class, value = "x509_san_dns", configurationFields = {
-	"client.client_id"
+	"client.client_id",
+	"client.rical",
+	"client.rical_url"
+})
+@VariantConfigurationFields(parameter = VP1FinalWalletClientIdPrefix.class, value = "x509_hash", configurationFields = {
+	"client.rical",
+	"client.rical_url"
 })
 @VariantConfigurationFields(parameter = VP1FinalWalletResponseMode.class, value = "direct_post", configurationFields = {
 	"server.authorization_endpoint"
@@ -188,6 +212,20 @@ import java.util.concurrent.TimeUnit;
 	"credential.trust_anchor_pem",
 	"credential.status_list_trust_anchor_pem"
 })
+// HAIP fixes the response encryption parameters (ECDH-ES with both A128GCM and A256GCM), so
+// the tester cannot configure them - AddVP1FinalEncryptionParametersToClientMetadata ignores
+// any configured values under HAIP
+@VariantHidesConfigurationFields(parameter = VPProfile.class, value = "haip", configurationFields = {
+	"client.authorization_encrypted_response_alg",
+	"client.authorization_encrypted_response_enc"
+})
+// The VICAL-based issuer trust checks only apply to mdoc format credentials; the credential
+// trust anchor also serves as the mdoc IACA trust anchor when no VICAL is configured
+@VariantConfigurationFields(parameter = VP1FinalWalletCredentialFormat.class, value = "iso_mdl", configurationFields = {
+	"credential.vical",
+	"credential.vical_url",
+	"credential.trust_anchor_pem"
+})
 @VariantConfigurationFields(parameter = VP1FinalWalletRequestMethod.class, value = "request_uri_multisigned", configurationFields = {
 	"client2.jwks",
 	"client2.client_id"
@@ -195,6 +233,12 @@ import java.util.concurrent.TimeUnit;
 @VariantHidesConfigurationFields(parameter = VP1FinalWalletClientIdPrefix.class, value = "x509_hash", configurationFields = {
 	"client2.client_id"
 })
+@VariantNotApplicableWhen(
+	parameter = VP1FinalWalletCredentialType.class,
+	values = {"mdl", "photoid"},  // the built-in mDL and Photo ID queries are mdoc queries
+	whenParameter = VP1FinalWalletCredentialFormat.class,
+	hasValues = "sd_jwt_vc"
+)
 @VariantNotApplicableWhen(
 	parameter = VP1FinalWalletResponseMode.class,
 	values = {"direct_post", "dc_api"},  // unencrypted modes not applicable for HAIP
@@ -229,6 +273,7 @@ public abstract class AbstractVP1FinalWalletTest extends AbstractRedirectServerT
 	protected VP1FinalWalletResponseMode responseMode;
 	protected VP1FinalWalletRequestMethod requestMethod;
 	protected VP1FinalWalletCredentialFormat credentialFormat;
+	protected VP1FinalWalletCredentialType credentialType;
 	protected VP1FinalWalletClientIdPrefix clientIdPrefix;
 	protected volatile TestState testState = TestState.INITIAL;
 
@@ -260,6 +305,14 @@ public abstract class AbstractVP1FinalWalletTest extends AbstractRedirectServerT
 		responseMode = getVariant(VP1FinalWalletResponseMode.class);
 		env.putString("response_mode", responseMode.toString());
 		credentialFormat = getVariant(VP1FinalWalletCredentialFormat.class);
+		env.putString("credential_format", credentialFormat.toString());
+		credentialType = getVariant(VP1FinalWalletCredentialType.class);
+		String builtInDcqlResource = builtInDcqlResource();
+		if (builtInDcqlResource != null) {
+			// the presence of this string is what makes the authorization request sequence use the
+			// suite's built-in query instead of the one from the test configuration
+			env.putString(LoadBuiltInDcqlQuery.RESOURCE_ENV_KEY, builtInDcqlResource);
+		}
 		requestMethod = getVariant(VP1FinalWalletRequestMethod.class);
 		clientIdPrefix = getVariant(VP1FinalWalletClientIdPrefix.class);
 		env.putString("client_id_scheme", clientIdPrefix.toString());
@@ -312,11 +365,20 @@ public abstract class AbstractVP1FinalWalletTest extends AbstractRedirectServerT
 			callAndStopOnFailure(CheckAuthorizationEndpointIsValidUri.class);
 		}
 
+		// used by conditions whose behaviour depends on the profile, e.g.
+		// AddVP1FinalEncryptionParametersToClientMetadata
+		env.putString("vp_profile", getVariant(VPProfile.class).toString());
+
 		// Set up the client configuration
 		configureClient();
 
 		callAndStopOnFailure(RegisterCredentialTrustAnchor.class);
 		callAndStopOnFailure(RegisterStatusListTrustAnchor.class);
+		if (getVariant(VP1FinalWalletCredentialFormat.class) == VP1FinalWalletCredentialFormat.ISO_MDL) {
+			// register and validate the optionally configured VICAL used by the mdoc issuer
+			// trust checks in ValidateMdocCredential
+			call(sequence(SetupVicalFromConfiguration.class));
+		}
 		if (getVariant(VPProfile.class) == VPProfile.HAIP) {
 			callAndContinueOnFailure(EnsureCredentialTrustAnchorConfigured.class, Condition.ConditionResult.FAILURE, "HAIP-6.1");
 			callAndContinueOnFailure(EnsureStatusListTrustAnchorConfigured.class, Condition.ConditionResult.FAILURE, "HAIP-6.1");
@@ -409,12 +471,44 @@ public abstract class AbstractVP1FinalWalletTest extends AbstractRedirectServerT
 		}
 	}
 
+	/**
+	 * The built-in DCQL query resource for the selected credential type, or null to use the
+	 * query from the test configuration. Overridden by modules that use a different built-in
+	 * query, e.g. the one requesting every mandatory data element.
+	 */
+	protected String builtInDcqlResource() {
+		return credentialType.getDcqlResource(credentialFormat);
+	}
+
+	/**
+	 * Checks that the disclosed claims satisfy the DCQL query. Overridden by modules that need to
+	 * check some claims at a different severity, e.g. the PID picture (portrait) claim in the
+	 * all-mandatory-claims module.
+	 */
+	protected void validateDisclosedClaimsMatchDcqlQuery() {
+		callAndContinueOnFailure(ValidateDisclosedClaimsMatchDcqlQuery.class, ConditionResult.FAILURE, "OID4VP-1FINAL-6.4.1");
+	}
+
 	protected void completeClientConfiguration() {
 		if (clientIdPrefix == VP1FinalWalletClientIdPrefix.X509_SAN_DNS) {
 			callAndContinueOnFailure(CheckIfClientIdInX509CertSanDns.class, ConditionResult.FAILURE);
 			if (requestMethod == VP1FinalWalletRequestMethod.REQUEST_URI_MULTISIGNED) {
 				callAndContinueOnFailure(CheckIfSecondClientIdInX509CertSanDns.class, ConditionResult.FAILURE);
 			}
+		}
+		if (clientIdPrefix == VP1FinalWalletClientIdPrefix.X509_SAN_DNS
+			|| clientIdPrefix == VP1FinalWalletClientIdPrefix.X509_HASH) {
+			// register and validate the optionally configured RICAL, then pre-flight check
+			// that the suite's own request signing chains are covered by it - a wallet
+			// trusting the RICAL is expected to reject the request otherwise. A WARNING as
+			// this reports on the test configuration, not on the wallet under test.
+			call(sequence(SetupRicalFromConfiguration.class));
+			call(condition(ValidateConfiguredClientCertificatesAgainstRical.class)
+				.skipIfObjectsMissing("rical")
+				.onSkip(ConditionResult.INFO)
+				.onFail(ConditionResult.WARNING)
+				.dontStopOnFailure()
+				.requirements("ISO18013-5-F.3.2.6"));
 		}
 	}
 
@@ -536,8 +630,14 @@ public abstract class AbstractVP1FinalWalletTest extends AbstractRedirectServerT
 				callAndStopOnFailure(AddExpectedOriginsToAuthorizationEndpointRequest.class, "OID4VP-1FINALA-A.2");
 			}
 
-			callAndStopOnFailure(ExtractDCQLQueryFromClientConfiguration.class);
+			call(condition(LoadBuiltInDcqlQuery.class)
+				.skipIfStringMissing(LoadBuiltInDcqlQuery.RESOURCE_ENV_KEY));
+			// ExtractDCQLQueryFromClientConfiguration stays in the sequence unconditionally, as the
+			// modules that mutate the query insert themselves after it
+			call(condition(ExtractDCQLQueryFromClientConfiguration.class)
+				.skipIfStringPresent(LoadBuiltInDcqlQuery.RESOURCE_ENV_KEY));
 			callAndContinueOnFailure(ValidateDCQLQuery.class, ConditionResult.FAILURE, "OID4VP-1FINAL-6", "OID4VP-1FINAL-6.1");
+			callAndContinueOnFailure(CheckDCQLQueryCredentialFormatMatchesTestConfiguration.class, ConditionResult.FAILURE);
 			callAndContinueOnFailure(CheckForUnexpectedParametersInDcqlQuery.class, ConditionResult.WARNING, "OID4VP-1FINAL-6");
 			callAndContinueOnFailure(CheckForNonSelectivelyDisclosableClaimsInDcqlQuery.class, ConditionResult.WARNING, "SDJWTVC-3.2.2.2");
 			callAndContinueOnFailure(CheckForUnreferencedClaimsInDcqlQuery.class, ConditionResult.WARNING, "OID4VP-1FINAL-6.4.1");
@@ -692,6 +792,24 @@ public abstract class AbstractVP1FinalWalletTest extends AbstractRedirectServerT
 				callAndStopOnFailure(ParseCredentialAsMdoc.class);
 				call(new ValidateMdocCredential(false, getVariant(VPProfile.class) == VPProfile.HAIP));
 				callAndContinueOnFailure(EnsureMdocDeviceSignedElementsEmpty.class, ConditionResult.FAILURE);
+				callAndContinueOnFailure(EnsurePresentedMdocMdlElementsAreDefined.class,
+					ConditionResult.WARNING, "ISO18013-5-13.4.1");
+				callAndContinueOnFailure(EnsurePresentedMdocPhotoIdElementsAreDefined.class,
+					ConditionResult.WARNING, "ISO23220-4-C");
+				callAndContinueOnFailure(EnsureMdocMdlElementValuesAreValid.class,
+					ConditionResult.FAILURE, "ISO18013-5-13.4.2");
+				callAndContinueOnFailure(EnsureMdocPhotoIdElementValuesAreValid.class,
+					ConditionResult.FAILURE, "ISO23220-4-C");
+				callAndContinueOnFailure(EnsurePresentedMdocPidElementsAreDefined.class,
+					ConditionResult.WARNING, "PIDRULEBOOK-3.1.2");
+				callAndContinueOnFailure(EnsureMdocPidElementValuesAreValid.class,
+					ConditionResult.FAILURE, "PIDRULEBOOK-3.1.2");
+				callAndContinueOnFailure(EnsureMdocAgeOverElementsConsistentWithBirthDate.class,
+					ConditionResult.FAILURE, "ISO18013-5-13.4.6", "ISO23220-2-6.3.2.2");
+				callAndContinueOnFailure(EnsureMdocAgeInYearsConsistentWithBirthDate.class,
+					ConditionResult.WARNING, "ISO18013-5-13.4.6", "ISO23220-2-6.3.2.2");
+				callAndContinueOnFailure(ValidateMdocMsoValidityInfoTimestamps.class,
+					ConditionResult.FAILURE, "ISO18013-5-12.3.4", "ISO23220-4-A.1.2.4.2");
 
 				eventLog.startBlock(currentClientString() + "Verify credential matches DCQL query");
 				callAndContinueOnFailure(ValidateMdocDocTypeMatchesDcqlQuery.class, ConditionResult.FAILURE, "OID4VP-1FINAL-6.4.1");
@@ -708,7 +826,7 @@ public abstract class AbstractVP1FinalWalletTest extends AbstractRedirectServerT
 
 				eventLog.startBlock(currentClientString() + "Verify credential matches DCQL query");
 				callAndContinueOnFailure(ValidateCredentialVctMatchesDcqlQuery.class, ConditionResult.FAILURE, "OID4VP-1FINALA-B.3.5");
-				callAndContinueOnFailure(ValidateDisclosedClaimsMatchDcqlQuery.class, ConditionResult.FAILURE, "OID4VP-1FINAL-6.4.1");
+				validateDisclosedClaimsMatchDcqlQuery();
 				callAndContinueOnFailure(CheckOnlyRequestedClaimsDisclosed.class, ConditionResult.FAILURE, "OID4VP-1FINAL-6.4.1");
 
 				eventLog.startBlock(currentClientString() + "Verify key binding JWT");
@@ -939,7 +1057,13 @@ public abstract class AbstractVP1FinalWalletTest extends AbstractRedirectServerT
 		}
 	}
 
+	/**
+	 * Checks the HTTP method the wallet used to fetch the request_uri. Per OID4VP section 5.1 the
+	 * wallet MUST use GET when request_uri_method is absent or is 'get'. Overridden by the module
+	 * that sends request_uri_method=post.
+	 */
 	protected void validateRequestUriFetchMethod() {
+		callAndContinueOnFailure(EnsureIncomingRequestMethodIsGet.class, ConditionResult.FAILURE, "OID4VP-1FINAL-5.1");
 	}
 
 	@NotNull
@@ -1000,7 +1124,6 @@ public abstract class AbstractVP1FinalWalletTest extends AbstractRedirectServerT
 			return handleRequestUriRequest(requestId);
 		}
 		return super.handleHttp(path, req, res, session, requestParts);
-
 	}
 
 	private Object handleBrowserApiSubmission(String requestId) {

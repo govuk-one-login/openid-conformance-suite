@@ -33,6 +33,15 @@ public class FAPICIBARPProfileBehavior {
 		};
 	}
 
+	public ConditionSequence getPingNotificationEndpointCallSteps() {
+		return new AbstractConditionSequence() {
+			@Override
+			public void evaluate() {
+				callAndStopOnFailure(PingClientNotificationEndpoint.class, Condition.ConditionResult.FAILURE, "CIBA-10.2");
+			}
+		};
+	}
+
 	public ConditionSequence applyProfileSpecificServerAuthAlgSetup() {
 		return new AbstractConditionSequence() {
 			@Override
@@ -72,12 +81,22 @@ public class FAPICIBARPProfileBehavior {
 		return false;
 	}
 
+	/**
+	 * Access tokens are always mTLS certificate-bound in FAPI-CIBA regardless of profile or
+	 * client authentication type - see the unconditional checkMtlsCertificate() call in
+	 * AbstractFAPICIBAClientTest.tokenEndpoint(). Per RFC8705 section 3, any endpoint accepting
+	 * such a token, including userinfo, must therefore be called over mTLS.
+	 */
 	public boolean userInfoEndpointRequiresMTLS() {
-		return false;
+		return true;
 	}
 
 	public boolean claimsProfileSpecificMtlsPath(String path) {
 		return false;
+	}
+
+	public boolean acceptsGenericAccountsEndpoint() {
+		return true;
 	}
 
 	public Object handleProfileSpecificMtlsPath(String requestId, String path) {
@@ -112,6 +131,10 @@ public class FAPICIBARPProfileBehavior {
 					.dontStopOnFailure());
 			}
 		};
+	}
+
+	public ConditionSequence applyProfileSpecificClientConfigurationValidation() {
+		return null;
 	}
 
 	public ConditionSequence applyProfileSpecificBackchannelEndpointResponse() {
@@ -151,5 +174,9 @@ public class FAPICIBARPProfileBehavior {
 
 	public Class<? extends Condition> getSignIdTokenCondition() {
 		return SignIdToken.class;
+	}
+
+	public ConditionSequence applyProfileSpecificIdTokenEncryption() {
+		return null;
 	}
 }

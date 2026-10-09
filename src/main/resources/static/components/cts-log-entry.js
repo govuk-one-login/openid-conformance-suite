@@ -6,7 +6,7 @@ import "./cts-link-button.js";
 import "./cts-tooltip.js";
 import "./cts-time.js";
 import { flashCopyConfirmed } from "../js/cts-copy-flash.js";
-import { loadSpecLinks, resolveSpecLink } from "../lib/spec-links.js";
+import { loadSpecLinks, loadSpecSectionLinks, resolveSpecLink } from "../lib/spec-links.js";
 
 /**
  * Maps a log entry's `result` value (case-insensitive) to a `cts-badge`
@@ -327,6 +327,13 @@ ${typeof publicJwk === "string" ? publicJwk : JSON.stringify(publicJwk)}</pre
 
 const STYLE_ID = "cts-log-entry-styles";
 
+// Duration of the flashEntryArrival() one-shot wash below. Interpolated into
+// the @keyframes animation and reused by flashEntryArrival()'s cleanup timer
+// so the CSS and JS can never drift out of sync (same contract as
+// cts-flash-highlight.js's FLASH_DURATION_MS).
+const FLASH_ARRIVAL_DURATION_MS = 1600;
+const FLASH_ARRIVAL_ATTR = "data-flash-arrival";
+
 // Scoped CSS for the OIDF token-styled log row. Mirrors the design archive's
 // `project/preview/components-log-entry.html` layout but with the 5-column
 // grid called out in U16 (timestamp / severity / http / body / actions).
@@ -450,6 +457,38 @@ const STYLE_TEXT = css`
     transition: background var(--dur-1) var(--ease-standard);
   }
 
+  /* JS-driven arrival flash for jumps that don't set the URL fragment (e.g.
+     clicking a failure-summary row via cts-scroll-to-entry) — the :target
+     wash above only fires for hash navigation. flashEntryArrival() toggles
+     data-flash-arrival post-scroll-settle; unlike :target this is a
+     one-shot fade rather than a persistent wash, since there is no
+     fragment change to "un-target" it later. Same (0,2,1)-beating
+     ordering requirement as :target above: must stay after is-fail /
+     is-warn so the flash colour wins on failed/warned rows too. */
+  @media (prefers-reduced-motion: no-preference) {
+    cts-log-entry .logItem[data-flash-arrival] {
+      animation: ctsLogEntryFlashArrival ${FLASH_ARRIVAL_DURATION_MS}ms ease-out;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    /* No motion: a static wash for the timer-based duration (below) still
+       makes the arrival perceptible; animationend never fires here. */
+    cts-log-entry .logItem[data-flash-arrival] {
+      background: var(--orange-50);
+    }
+  }
+  @keyframes ctsLogEntryFlashArrival {
+    0% {
+      background: transparent;
+    }
+    12% {
+      background: var(--orange-100);
+    }
+    100% {
+      background: transparent;
+    }
+  }
+
   /* ── Whole-row disclosure (R1–R7) ──────────────────────────────────────
      Expandable rows (.is-expandable) turn the entire .logItem into a click
      target. The .logDisclosure button stays STATICALLY positioned and paints
@@ -505,7 +544,8 @@ const STYLE_TEXT = css`
   cts-log-entry .logTimeLink,
   cts-log-entry .curlBtn,
   cts-log-entry a.logRequirement,
-  cts-log-entry .logUploadCta {
+  cts-log-entry .logUploadCta,
+  cts-log-entry .logImageButton {
     position: relative;
     z-index: 1;
   }
@@ -621,17 +661,42 @@ const STYLE_TEXT = css`
        footer's full width instead of sizing to its label. */
     align-self: flex-start;
   }
+  cts-log-entry .logImageButton {
+    /* Wraps the thumbnail so the screenshot can be opened full-size. The
+       frame stays on .logUploadedImage so a non-interactive thumbnail
+       looks the same; the button only adds hover and focus affordances. */
+    display: inline-block;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-2);
+    background: none;
+    cursor: pointer;
+    align-self: flex-start;
+    line-height: 0;
+  }
+  cts-log-entry .logImageButton:hover .logUploadedImage {
+    border-color: var(--fg-link);
+  }
+  cts-log-entry .logImageButton:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
+  }
   cts-log-entry .logUploadedImage {
     /* Sized to match cts-image-upload's __thumb so the same screenshot
        reads at a consistent size whether shown mid-upload or here, once
-       committed to the log entry. */
+       committed to the log entry. contain rather than cover so a tall
+       phone screenshot is shown whole instead of cropped to its centre.
+       When the host sets imageViewable, clicking it opens the full-size
+       image via cts-log-viewer's shared lightbox. */
+    display: block;
     width: 96px;
     height: 96px;
-    object-fit: cover;
+    object-fit: contain;
     border-radius: var(--radius-2);
     border: 1px solid var(--border);
     background: var(--bg-muted);
     align-self: flex-start;
+    transition: border-color var(--dur-1) var(--ease-standard);
   }
   cts-log-entry .logRequirement {
     display: inline-block;
@@ -919,6 +984,15 @@ function ensureStylesInjected() {
  *   retired — the timestamp deep-link is a relative `#LOG-NNNN` fragment
  *   that resolves against the page's existing `?log=` query, so no testId
  *   is needed here. Retained pending the removal flagged in code review.
+ * @property {boolean} imageViewable - When true, the uploaded-screenshot
+ *   thumbnail is a button that fires `cts-image-view`. Set by a host that
+ *   listens for that event and shows the full-size image (cts-log-viewer);
+ *   left false, the thumbnail is a plain image so a standalone entry never
+ *   offers a control that does nothing.
+ * @fires cts-image-view - When the uploaded-screenshot thumbnail is
+ *   clicked (only while `imageViewable`), with `detail: { src, alt }`.
+ *   Bubbles so a shared lightbox (e.g. cts-log-viewer's) can open it
+ *   without every row owning its own modal.
  */
 class CtsLogEntry extends LitElement {
   static properties = {
@@ -926,8 +1000,10 @@ class CtsLogEntry extends LitElement {
     referenceId: { type: String, attribute: "reference-id" },
     testId: { type: String, attribute: "test-id" },
     isPublic: { type: Boolean, attribute: "is-public" },
+    imageViewable: { type: Boolean, attribute: "image-viewable" },
     _expanded: { state: true },
     _specLinks: { state: true },
+    _specSectionLinks: { state: true },
   };
 
   createRenderRoot() {
@@ -941,8 +1017,10 @@ class CtsLogEntry extends LitElement {
     this.referenceId = "";
     this.testId = "";
     this.isPublic = false;
+    this.imageViewable = false;
     this._expanded = false;
     this._specLinks = null;
+    this._specSectionLinks = null;
   }
 
   connectedCallback() {
@@ -952,9 +1030,10 @@ class CtsLogEntry extends LitElement {
     // Promise rather than hitting the network again. The first render shows
     // requirements as static chips; once the map resolves, the state update
     // re-renders them as anchors when a prefix matches.
-    loadSpecLinks().then((map) => {
+    Promise.all([loadSpecLinks(), loadSpecSectionLinks()]).then(([map, sections]) => {
       if (!this.isConnected) return;
       this._specLinks = map;
+      this._specSectionLinks = sections;
     });
   }
 
@@ -1136,7 +1215,7 @@ class CtsLogEntry extends LitElement {
     return html`
       <div class="logRequirements">
         ${requirements.map((req) => {
-          const url = map ? resolveSpecLink(req, map) : null;
+          const url = map ? resolveSpecLink(req, map, this._specSectionLinks) : null;
           if (url) {
             return html`<a
               class="logRequirement"
@@ -1252,11 +1331,45 @@ class CtsLogEntry extends LitElement {
    */
   _renderUploadedImage() {
     if (!this.entry.img) return nothing;
-    return html`<img
+    const img = html`<img
       class="logUploadedImage"
       src="${this.entry.img}"
-      alt="Uploaded screenshot for ${this.entry.src || "this check"}"
+      alt="${this._uploadedImageAlt}"
     />`;
+    if (!this.imageViewable) return img;
+    return html`<button
+      type="button"
+      class="logImageButton"
+      aria-label="View full-size screenshot for ${this.entry.src || "this check"}"
+      @click=${this._onImageClick}
+    >
+      ${img}
+    </button>`;
+  }
+
+  /**
+   * Alt text for the uploaded screenshot, shared by the row thumbnail and
+   * the full-size lightbox image.
+   * @returns {string} The alt text
+   */
+  get _uploadedImageAlt() {
+    return `Uploaded screenshot for ${this.entry.src || "this check"}`;
+  }
+
+  /**
+   * Opens the uploaded screenshot at full size. Dispatches rather than
+   * rendering its own modal so a single shared lightbox (owned by
+   * cts-log-viewer) can serve every entry in the log instead of one
+   * `cts-modal` per row.
+   * @returns {void}
+   */
+  _onImageClick() {
+    this.dispatchEvent(
+      new CustomEvent("cts-image-view", {
+        bubbles: true,
+        detail: { src: this.entry.img, alt: this._uploadedImageAlt },
+      }),
+    );
   }
 
   render() {
@@ -1339,4 +1452,90 @@ customElements.define("cts-log-entry", CtsLogEntry);
 export function scrollEntryIntoView(host, options) {
   const box = host.getClientRects().length > 0 ? host : host.querySelector(".logItem");
   (box || host).scrollIntoView(options);
+}
+
+/**
+ * Paint a one-shot "you landed here" flash over an entry's `.logItem` row.
+ * Call after a JS-driven scroll (e.g. a failure-summary jump) has settled —
+ * the deep-link `:target` wash above is CSS-only and only fires for hash
+ * navigation, so jumps that don't touch the URL fragment have no landing
+ * cue without this. Mirrors cts-flash-highlight's contract (attribute
+ * toggle, animationend + timeout cleanup, reduced-motion fallback) but is
+ * applied directly to `.logItem` rather than via that wrapper element: the
+ * wide layout renders `<cts-log-entry>` as `display: contents` (see
+ * scrollEntryIntoView above) inside a live-polling entries list, so
+ * reparenting the row under a wrapper for the flash's duration risks lit-html
+ * losing track of the node mid-poll.
+ *
+ * @param {Element} host - The `cts-log-entry` element that was scrolled into view.
+ * @returns {void}
+ */
+export function flashEntryArrival(host) {
+  const item = /** @type {HTMLElement | null} */ (host.querySelector(".logItem"));
+  if (!item) return;
+  flashItem(item);
+}
+
+/**
+ * Tracks each `.logItem`'s in-flight flash cleanup (its animationend
+ * listener + safety-net timer) so flashItem() can cancel a still-pending
+ * one when re-triggered on the same element, instead of leaving it
+ * stranded. Keyed by element (not id) and a WeakMap so entries are
+ * collected automatically once a row leaves the DOM.
+ * @type {WeakMap<HTMLElement, {timer: ReturnType<typeof setTimeout>, onAnimationEnd: (e: AnimationEvent) => void}>}
+ */
+const pendingFlashes = new WeakMap();
+
+/**
+ * Run the actual flash on a resolved, non-null `.logItem` element. Split out
+ * from flashEntryArrival() so `item`'s non-null HTMLElement type is fixed by
+ * the parameter declaration — TS narrowing from an outer `if (!item) return`
+ * doesn't carry into the nested closures below, but a parameter type does.
+ *
+ * @param {HTMLElement} item - The `.logItem` row to flash.
+ * @returns {void}
+ */
+function flashItem(item) {
+  // Cancel a still-pending flash on this same item (e.g. rapid repeat clicks
+  // on the same failure row) rather than leaving its listener/timer stranded
+  // — mirrors cts-flash-highlight's per-instance _flashTimer cancellation,
+  // adapted to a WeakMap since this is a plain function, not a class with
+  // per-instance state.
+  const prior = pendingFlashes.get(item);
+  if (prior) {
+    clearTimeout(prior.timer);
+    item.removeEventListener("animationend", prior.onAnimationEnd);
+    pendingFlashes.delete(item);
+  }
+
+  const reduce =
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  // Force a reflow before re-adding so a re-trigger mid-flash restarts the
+  // wash from 0% rather than continuing mid-curve.
+  item.removeAttribute(FLASH_ARRIVAL_ATTR);
+  void item.offsetWidth;
+  item.setAttribute(FLASH_ARRIVAL_ATTR, "");
+
+  /** Drop the flash attribute and detach the animationend listener. */
+  function clear() {
+    item.removeEventListener("animationend", onAnimationEnd);
+    item.removeAttribute(FLASH_ARRIVAL_ATTR);
+    pendingFlashes.delete(item);
+  }
+  /** @param {AnimationEvent} e - The bubbled animationend event. */
+  function onAnimationEnd(e) {
+    if (e.animationName !== "ctsLogEntryFlashArrival") return;
+    clear();
+  }
+  item.addEventListener("animationend", onAnimationEnd);
+  // Reduced-motion path: the sole cleanup, since no animation (and thus no
+  // animationend) runs. Motion path: safety net in case animationend is missed.
+  const timer = setTimeout(
+    clear,
+    reduce ? FLASH_ARRIVAL_DURATION_MS : FLASH_ARRIVAL_DURATION_MS + 200,
+  );
+  pendingFlashes.set(item, { timer, onAnimationEnd });
 }

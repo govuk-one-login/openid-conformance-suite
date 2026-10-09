@@ -9,32 +9,35 @@
  * this module must be updated by hand — the colocated integrity test
  * (`guided-wizard-tree.test.js`) catches structural breakage.
  *
- * One deliberate data fix relative to the YAML: `dcr_brazil_op`'s
- * `also_required` pointed at a nonexistent `fapi2_brazil_op` choice; it now
- * points at `fapi1_brazil_op` ("FAPI Security Profile"), mirroring the
- * existing `fapi1_brazil_op → dcr_brazil_op` reference.
+ * One deliberate data deviation from the YAML: the YAML's `also_required`
+ * links between sibling plans are not carried over. The wizard resolves one
+ * plan per journey and no longer tries to orchestrate multi-plan
+ * certification bundles (#1967) — where a sibling plan matters, say so in
+ * the choice's `description`.
  *
  * From the YAML header:
  * - Each choice has either `next` (another question) or `result` (a leaf).
  * - `result.plan_name` must match a testPlanName from `@PublishTestPlan`.
  * - `result.variants` keys must match variant parameter names (see
  *   `variant/*.java` enums).
- * - `result.also_required` lists sibling choice ids needed for full
- *   certification.
- */
-
-/**
- * @typedef {object} AlsoRequired
- * @property {string} id - Sibling choice id within the same step's `choices`.
- * @property {string} label - Plan label shown in the bundle checklist.
+ * - `result.variants` must set every variant the plan needs that has no
+ *   default, and the combination must be one the plan's Java
+ *   `certificationProfileName()` accepts for that ecosystem. Conversely, the
+ *   leaves for an ecosystem should cover every combination it accepts that
+ *   testers actually certify, or that method should reject the combination.
+ *   Nothing checks this automatically: when changing either side, update the
+ *   other.
+ * - A variant that has a default must still be set when one of its values
+ *   adds or hides configuration fields (`@VariantConfigurationFields`,
+ *   `@VariantHidesConfigurationFields`): the config form applies those rules
+ *   only for the variants a leaf sets, as the plan catalog does not carry
+ *   defaults.
  */
 
 /**
  * @typedef {object} WizardResult
  * @property {string} plan_name - testPlanName from `@PublishTestPlan`.
  * @property {Record<string, string>} variants - Variant parameter name → value.
- * @property {AlsoRequired[]} [also_required] - Sibling plans needed for full
- *   certification.
  */
 
 /**
@@ -139,7 +142,8 @@ export const GUIDED_WIZARD_TREE = {
                   {
                     id: "fapi1_brazil_op",
                     label: "FAPI Security Profile",
-                    description: "Server-side FAPI tests for Open Finance Brazil",
+                    description:
+                      "Server-side FAPI tests for Open Finance Brazil. Certification also requires the Dynamic Client Registration plan.",
                     result: {
                       plan_name: "fapi1-advanced-final-test-plan",
                       variants: {
@@ -148,16 +152,13 @@ export const GUIDED_WIZARD_TREE = {
                         fapi_profile: "openbanking_brazil",
                         fapi_response_mode: "plain_response",
                       },
-                      also_required: [
-                        { id: "dcr_brazil_op", label: "Dynamic Client Registration" },
-                      ],
                     },
                   },
                   {
                     id: "dcr_brazil_op",
                     label: "Dynamic Client Registration",
                     description:
-                      "DCR tests — also required for Open Finance Brazil OP certification",
+                      "DCR tests for Open Finance Brazil. Certification also requires the FAPI Security Profile plan.",
                     result: {
                       plan_name: "fapi1-advanced-final-brazil-dcr-test-plan",
                       variants: {
@@ -166,10 +167,6 @@ export const GUIDED_WIZARD_TREE = {
                         fapi_response_mode: "plain_response",
                         fapi_profile: "openbanking_brazil",
                       },
-                      // Data fix vs the YAML: was `fapi2_brazil_op`, which does
-                      // not exist in this step. Symmetric with
-                      // fapi1_brazil_op → dcr_brazil_op above.
-                      also_required: [{ id: "fapi1_brazil_op", label: "FAPI Security Profile" }],
                     },
                   },
                   {
@@ -218,14 +215,41 @@ export const GUIDED_WIZARD_TREE = {
             {
               id: "op",
               label: "OP (Authorization Server)",
-              result: {
-                plan_name: "fapi1-advanced-final-test-plan",
-                variants: {
-                  client_auth_type: "private_key_jwt",
-                  fapi_auth_request_method: "pushed",
-                  fapi_profile: "openinsurance_brazil",
-                  fapi_response_mode: "plain_response",
-                },
+              next: {
+                id: "plan",
+                question: "Which certification plan are you creating?",
+                choices: [
+                  {
+                    id: "fapi1_opin_op",
+                    label: "FAPI Security Profile",
+                    description:
+                      "Server-side FAPI tests for Open Insurance Brazil. Certification also requires the Dynamic Client Registration plan.",
+                    result: {
+                      plan_name: "fapi1-advanced-final-test-plan",
+                      variants: {
+                        client_auth_type: "private_key_jwt",
+                        fapi_auth_request_method: "pushed",
+                        fapi_profile: "openinsurance_brazil",
+                        fapi_response_mode: "plain_response",
+                      },
+                    },
+                  },
+                  {
+                    id: "dcr_opin_op",
+                    label: "Dynamic Client Registration",
+                    description:
+                      "DCR tests for Open Insurance Brazil. Certification also requires the FAPI Security Profile plan.",
+                    result: {
+                      plan_name: "fapi1-advanced-final-brazil-dcr-test-plan",
+                      variants: {
+                        client_auth_type: "private_key_jwt",
+                        fapi_auth_request_method: "pushed",
+                        fapi_profile: "openinsurance_brazil",
+                        fapi_response_mode: "plain_response",
+                      },
+                    },
+                  },
+                ],
               },
             },
           ],
@@ -257,6 +281,7 @@ export const GUIDED_WIZARD_TREE = {
                         fapi_auth_request_method: "by_value",
                         fapi_response_mode: "plain_response",
                         client_auth_type: "private_key_jwt",
+                        fapi_client_type: "oidc",
                       },
                     },
                   },
@@ -270,6 +295,7 @@ export const GUIDED_WIZARD_TREE = {
                         fapi_auth_request_method: "by_value",
                         fapi_response_mode: "plain_response",
                         client_auth_type: "mtls",
+                        fapi_client_type: "oidc",
                       },
                     },
                   },
@@ -327,28 +353,87 @@ export const GUIDED_WIZARD_TREE = {
             {
               id: "rp",
               label: "RP (Client)",
-              result: {
-                plan_name: "fapi1-advanced-final-client-test-plan",
-                variants: {
-                  client_auth_type: "private_key_jwt",
-                  fapi_profile: "consumerdataright_au",
-                  fapi_auth_request_method: "pushed",
-                  fapi_response_mode: "plain_response",
-                  fapi_client_type: "oidc",
-                },
+              next: {
+                id: "plan",
+                question: "Which certification plan are you creating?",
+                choices: [
+                  {
+                    id: "fapi1_cdr_rp",
+                    label: "FAPI1 Advanced client",
+                    description: "Client-side FAPI1 Advanced tests for the current CDR standards.",
+                    result: {
+                      plan_name: "fapi1-advanced-final-client-test-plan",
+                      variants: {
+                        client_auth_type: "private_key_jwt",
+                        fapi_profile: "consumerdataright_au",
+                        fapi_auth_request_method: "pushed",
+                        fapi_response_mode: "plain_response",
+                        fapi_client_type: "oidc",
+                      },
+                    },
+                  },
+                  {
+                    id: "fapi2_cdr_rp",
+                    label: "FAPI2 Message Signing client (draft)",
+                    description:
+                      "Client-side FAPI2 Message Signing tests for the draft CDR standards (Consultation Draft 210).",
+                    result: {
+                      plan_name: "fapi2-message-signing-final-client-test-plan",
+                      variants: {
+                        client_auth_type: "private_key_jwt",
+                        fapi_profile: "consumerdataright_au",
+                        fapi_request_method: "signed_non_repudiation",
+                        authorization_request_type: "simple",
+                        sender_constrain: "mtls",
+                        fapi_response_mode: "jarm",
+                        fapi_client_type: "oidc",
+                      },
+                    },
+                  },
+                ],
               },
             },
             {
               id: "op",
               label: "OP (Authorization Server)",
-              result: {
-                plan_name: "fapi1-advanced-final-test-plan",
-                variants: {
-                  client_auth_type: "private_key_jwt",
-                  fapi_profile: "consumerdataright_au",
-                  fapi_auth_request_method: "pushed",
-                  fapi_response_mode: "jarm",
-                },
+              next: {
+                id: "plan",
+                question: "Which certification plan are you creating?",
+                choices: [
+                  {
+                    id: "fapi1_cdr_op",
+                    label: "FAPI1 Advanced",
+                    description:
+                      "Authorization-server FAPI1 Advanced tests for the current CDR standards.",
+                    result: {
+                      plan_name: "fapi1-advanced-final-test-plan",
+                      variants: {
+                        client_auth_type: "private_key_jwt",
+                        fapi_profile: "consumerdataright_au",
+                        fapi_auth_request_method: "pushed",
+                        fapi_response_mode: "jarm",
+                      },
+                    },
+                  },
+                  {
+                    id: "fapi2_cdr_op",
+                    label: "FAPI2 Message Signing (draft)",
+                    description:
+                      "Authorization-server FAPI2 Message Signing tests for the draft CDR standards (Consultation Draft 210).",
+                    result: {
+                      plan_name: "fapi2-message-signing-final-test-plan",
+                      variants: {
+                        client_auth_type: "private_key_jwt",
+                        fapi_profile: "consumerdataright_au",
+                        fapi_request_method: "signed_non_repudiation",
+                        authorization_request_type: "simple",
+                        sender_constrain: "mtls",
+                        fapi_response_mode: "jarm",
+                        openid: "openid_connect",
+                      },
+                    },
+                  },
+                ],
               },
             },
           ],
@@ -669,6 +754,409 @@ export const GUIDED_WIZARD_TREE = {
                               fapi_request_method: "signed_non_repudiation",
                               fapi_profile: "ksa",
                               fapi_response_mode: "plain_response",
+                            },
+                          },
+                        },
+                      ],
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    },
+    {
+      id: "open_finance_chile",
+      label: "🇨🇱 Finanzas Abiertas Chile",
+      steps: [
+        {
+          id: "role",
+          question: "What is your role?",
+          choices: [
+            {
+              id: "rp",
+              label: "RP (Client)",
+              result: {
+                plan_name: "fapi2-message-signing-final-client-test-plan",
+                variants: {
+                  client_auth_type: "mtls",
+                  fapi_profile: "openbanking_chile",
+                  fapi_request_method: "signed_non_repudiation",
+                  authorization_request_type: "rar",
+                  sender_constrain: "mtls",
+                  fapi_response_mode: "plain_response",
+                  fapi_client_type: "oidc",
+                  grant_management: "enabled",
+                },
+              },
+            },
+            {
+              id: "op",
+              label: "OP (Authorization Server)",
+              result: {
+                plan_name: "fapi2-message-signing-final-test-plan",
+                variants: {
+                  client_auth_type: "mtls",
+                  fapi_profile: "openbanking_chile",
+                  fapi_request_method: "signed_non_repudiation",
+                  authorization_request_type: "rar",
+                  sender_constrain: "mtls",
+                  fapi_response_mode: "plain_response",
+                  openid: "openid_connect",
+                  grant_management: "enabled",
+                },
+              },
+            },
+          ],
+        },
+      ],
+    },
+    {
+      id: "eu",
+      label: "🇪🇺 European Union (EUDI Wallet)",
+      steps: [
+        {
+          id: "eudi_role",
+          question: "What are you testing?",
+          choices: [
+            {
+              id: "wallet",
+              label: "Wallet",
+              description:
+                "A wallet that receives credentials from issuers and presents them to verifiers.",
+              next: {
+                id: "wallet_flow",
+                question: "Which wallet capability are you testing?",
+                choices: [
+                  {
+                    id: "issuance",
+                    label: "Credential issuance (OpenID4VCI)",
+                    description:
+                      "The suite acts as a HAIP credential issuer and issues an EU PID to your wallet.",
+                    next: {
+                      id: "credential_format",
+                      question: "Which PID credential format?",
+                      choices: [
+                        {
+                          id: "sd_jwt",
+                          label: "SD-JWT VC",
+                          next: {
+                            id: "vci_flow",
+                            question: "How does issuance start?",
+                            choices: [
+                              {
+                                id: "wallet_initiated",
+                                label: "Wallet-initiated",
+                                description:
+                                  "The user starts in your wallet, which sends an authorization request to the issuer.",
+                                result: {
+                                  plan_name: "oid4vci-1_0-wallet-haip-test-plan",
+                                  variants: {
+                                    credential_format: "sd_jwt_vc",
+                                    vci_authorization_code_flow_variant: "wallet_initiated",
+                                  },
+                                },
+                              },
+                              {
+                                id: "issuer_initiated",
+                                label: "Issuer-initiated",
+                                description:
+                                  "The issuer sends your wallet a credential offer, for example as a QR code or link.",
+                                next: {
+                                  id: "vci_offer",
+                                  question: "How does your wallet receive the credential offer?",
+                                  choices: [
+                                    {
+                                      id: "by_value",
+                                      label: "By value (credential_offer)",
+                                      description:
+                                        "The offer itself is carried in the link or QR code.",
+                                      result: {
+                                        plan_name: "oid4vci-1_0-wallet-haip-test-plan",
+                                        variants: {
+                                          credential_format: "sd_jwt_vc",
+                                          vci_authorization_code_flow_variant: "issuer_initiated",
+                                          vci_credential_offer_variant: "by_value",
+                                        },
+                                      },
+                                    },
+                                    {
+                                      id: "by_reference",
+                                      label: "By reference (credential_offer_uri)",
+                                      description:
+                                        "The link or QR code carries a URL from which your wallet fetches the offer.",
+                                      result: {
+                                        plan_name: "oid4vci-1_0-wallet-haip-test-plan",
+                                        variants: {
+                                          credential_format: "sd_jwt_vc",
+                                          vci_authorization_code_flow_variant: "issuer_initiated",
+                                          vci_credential_offer_variant: "by_reference",
+                                        },
+                                      },
+                                    },
+                                  ],
+                                },
+                              },
+                            ],
+                          },
+                        },
+                        {
+                          id: "mdoc",
+                          label: "ISO mdoc",
+                          next: {
+                            id: "vci_flow",
+                            question: "How does issuance start?",
+                            choices: [
+                              {
+                                id: "wallet_initiated",
+                                label: "Wallet-initiated",
+                                description:
+                                  "The user starts in your wallet, which sends an authorization request to the issuer.",
+                                result: {
+                                  plan_name: "oid4vci-1_0-wallet-haip-test-plan",
+                                  variants: {
+                                    credential_format: "mdoc",
+                                    vci_authorization_code_flow_variant: "wallet_initiated",
+                                  },
+                                },
+                              },
+                              {
+                                id: "issuer_initiated",
+                                label: "Issuer-initiated",
+                                description:
+                                  "The issuer sends your wallet a credential offer, for example as a QR code or link.",
+                                next: {
+                                  id: "vci_offer",
+                                  question: "How does your wallet receive the credential offer?",
+                                  choices: [
+                                    {
+                                      id: "by_value",
+                                      label: "By value (credential_offer)",
+                                      description:
+                                        "The offer itself is carried in the link or QR code.",
+                                      result: {
+                                        plan_name: "oid4vci-1_0-wallet-haip-test-plan",
+                                        variants: {
+                                          credential_format: "mdoc",
+                                          vci_authorization_code_flow_variant: "issuer_initiated",
+                                          vci_credential_offer_variant: "by_value",
+                                        },
+                                      },
+                                    },
+                                    {
+                                      id: "by_reference",
+                                      label: "By reference (credential_offer_uri)",
+                                      description:
+                                        "The link or QR code carries a URL from which your wallet fetches the offer.",
+                                      result: {
+                                        plan_name: "oid4vci-1_0-wallet-haip-test-plan",
+                                        variants: {
+                                          credential_format: "mdoc",
+                                          vci_authorization_code_flow_variant: "issuer_initiated",
+                                          vci_credential_offer_variant: "by_reference",
+                                        },
+                                      },
+                                    },
+                                  ],
+                                },
+                              },
+                            ],
+                          },
+                        },
+                      ],
+                    },
+                  },
+                  {
+                    id: "presentation",
+                    label: "Credential presentation (OpenID4VP)",
+                    description:
+                      "The suite acts as a HAIP verifier and asks your wallet to present an EU PID.",
+                    next: {
+                      id: "credential_format",
+                      question: "Which PID credential format?",
+                      choices: [
+                        {
+                          id: "sd_jwt",
+                          label: "SD-JWT VC",
+                          next: {
+                            id: "vp_transport",
+                            question: "How does a verifier reach your wallet?",
+                            choices: [
+                              {
+                                id: "dc_api",
+                                label: "W3C Digital Credentials API",
+                                result: {
+                                  plan_name: "oid4vp-1final-wallet-haip-test-plan",
+                                  variants: {
+                                    credential_format: "sd_jwt_vc",
+                                    credential_type: "eudi_pid",
+                                    response_mode: "dc_api.jwt",
+                                  },
+                                },
+                              },
+                              {
+                                id: "redirect",
+                                label: "Custom URL scheme redirect",
+                                result: {
+                                  plan_name: "oid4vp-1final-wallet-haip-test-plan",
+                                  variants: {
+                                    credential_format: "sd_jwt_vc",
+                                    credential_type: "eudi_pid",
+                                    response_mode: "direct_post.jwt",
+                                  },
+                                },
+                              },
+                            ],
+                          },
+                        },
+                        {
+                          id: "mdoc",
+                          label: "ISO mdoc",
+                          next: {
+                            id: "vp_transport",
+                            question: "How does a verifier reach your wallet?",
+                            choices: [
+                              {
+                                id: "dc_api",
+                                label: "W3C Digital Credentials API",
+                                result: {
+                                  plan_name: "oid4vp-1final-wallet-haip-test-plan",
+                                  variants: {
+                                    credential_format: "iso_mdl",
+                                    credential_type: "eudi_pid",
+                                    response_mode: "dc_api.jwt",
+                                  },
+                                },
+                              },
+                              {
+                                id: "redirect",
+                                label: "Custom URL scheme redirect",
+                                result: {
+                                  plan_name: "oid4vp-1final-wallet-haip-test-plan",
+                                  variants: {
+                                    credential_format: "iso_mdl",
+                                    credential_type: "eudi_pid",
+                                    response_mode: "direct_post.jwt",
+                                  },
+                                },
+                              },
+                            ],
+                          },
+                        },
+                      ],
+                    },
+                  },
+                ],
+              },
+            },
+            {
+              id: "verifier",
+              label: "Verifier",
+              description:
+                "A relying party that requests credential presentations. The suite acts as a HAIP wallet holding an EU PID.",
+              next: {
+                id: "credential_format",
+                question: "Which PID credential format?",
+                choices: [
+                  {
+                    id: "sd_jwt",
+                    label: "SD-JWT VC",
+                    result: {
+                      plan_name: "oid4vp-1final-verifier-haip-test-plan",
+                      variants: {
+                        credential_format: "sd_jwt_vc",
+                        response_mode: "direct_post.jwt",
+                      },
+                    },
+                  },
+                  {
+                    id: "mdoc",
+                    label: "ISO mdoc",
+                    result: {
+                      plan_name: "oid4vp-1final-verifier-haip-test-plan",
+                      variants: { credential_format: "iso_mdl", response_mode: "direct_post.jwt" },
+                    },
+                  },
+                ],
+              },
+            },
+            {
+              id: "issuer",
+              label: "Issuer",
+              description:
+                "A credential issuer. The suite acts as a HAIP wallet; enter your PID's credential configuration ID in the test configuration.",
+              next: {
+                id: "credential_format",
+                question: "Which PID credential format?",
+                choices: [
+                  {
+                    id: "sd_jwt",
+                    label: "SD-JWT VC",
+                    next: {
+                      id: "vci_flow",
+                      question: "How does issuance start?",
+                      choices: [
+                        {
+                          id: "wallet_initiated",
+                          label: "Wallet-initiated",
+                          description:
+                            "The wallet starts by sending an authorization request to your issuer.",
+                          result: {
+                            plan_name: "oid4vci-1_0-issuer-haip-test-plan",
+                            variants: {
+                              credential_format: "sd_jwt_vc",
+                              vci_authorization_code_flow_variant: "wallet_initiated",
+                            },
+                          },
+                        },
+                        {
+                          id: "issuer_initiated",
+                          label: "Issuer-initiated",
+                          description:
+                            "Your issuer starts by sending the wallet a credential offer.",
+                          result: {
+                            plan_name: "oid4vci-1_0-issuer-haip-test-plan",
+                            variants: {
+                              credential_format: "sd_jwt_vc",
+                              vci_authorization_code_flow_variant: "issuer_initiated",
+                            },
+                          },
+                        },
+                      ],
+                    },
+                  },
+                  {
+                    id: "mdoc",
+                    label: "ISO mdoc",
+                    next: {
+                      id: "vci_flow",
+                      question: "How does issuance start?",
+                      choices: [
+                        {
+                          id: "wallet_initiated",
+                          label: "Wallet-initiated",
+                          description:
+                            "The wallet starts by sending an authorization request to your issuer.",
+                          result: {
+                            plan_name: "oid4vci-1_0-issuer-haip-test-plan",
+                            variants: {
+                              credential_format: "mdoc",
+                              vci_authorization_code_flow_variant: "wallet_initiated",
+                            },
+                          },
+                        },
+                        {
+                          id: "issuer_initiated",
+                          label: "Issuer-initiated",
+                          description:
+                            "Your issuer starts by sending the wallet a credential offer.",
+                          result: {
+                            plan_name: "oid4vci-1_0-issuer-haip-test-plan",
+                            variants: {
+                              credential_format: "mdoc",
+                              vci_authorization_code_flow_variant: "issuer_initiated",
                             },
                           },
                         },

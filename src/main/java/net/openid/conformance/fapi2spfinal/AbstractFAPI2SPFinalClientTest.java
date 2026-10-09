@@ -1,16 +1,19 @@
 package net.openid.conformance.fapi2spfinal;
 
 import com.google.common.base.Strings;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.servlet.http.HttpSession;
 import net.openid.conformance.condition.Condition;
 import net.openid.conformance.condition.Condition.ConditionResult;
+import net.openid.conformance.condition.as.EnsureServerConfigurationHasRequiredOidcMetadata;
 import net.openid.conformance.condition.as.AddAtHashToIdTokenClaims;
 import net.openid.conformance.condition.as.AddCHashToIdTokenClaims;
 import net.openid.conformance.condition.as.AddCodeChallengeMethodToServerConfiguration;
 import net.openid.conformance.condition.as.AddCodeToAuthorizationEndpointResponseParams;
+import net.openid.conformance.condition.as.AddConfiguredScopesToServerConfiguration;
 import net.openid.conformance.condition.as.AddDpopSigningAlgValuesSupportedToServerConfiguration;
 import net.openid.conformance.condition.as.AddIssSupportedToServerConfiguration;
 import net.openid.conformance.condition.as.AddIssToAuthorizationEndpointResponseParams;
@@ -21,14 +24,16 @@ import net.openid.conformance.condition.as.AddScopesSupportedOpenIdToServerConfi
 import net.openid.conformance.condition.as.AddSupportedAuthorizationTypesToServerConfiguration;
 import net.openid.conformance.condition.as.AddTLSClientAuthToServerConfiguration;
 import net.openid.conformance.condition.as.AddTlsCertificateBoundAccessTokensTrueSupportedToServerConfiguration;
+import net.openid.conformance.condition.as.AddUnusableKeysToServerPublicJwks;
 import net.openid.conformance.condition.as.CalculateAtHash;
 import net.openid.conformance.condition.as.CalculateCHash;
 import net.openid.conformance.condition.as.CalculateSHash;
 import net.openid.conformance.condition.as.CheckClientIdMatchesOnTokenRequestIfPresent;
 import net.openid.conformance.condition.as.CheckForClientCertificate;
-import net.openid.conformance.condition.as.CheckForUnexpectedClaimsInClaimsParameter;
 import net.openid.conformance.condition.as.CheckForUnexpectedClaimsInRequestObject;
 import net.openid.conformance.condition.as.CheckForUnexpectedOpenIdClaims;
+import net.openid.conformance.condition.as.CheckForUnexpectedParametersInSignedPAREndpointRequest;
+import net.openid.conformance.condition.as.CheckForUnexpectedParametersInSignedPAREndpointRequestWithClientAssertion;
 import net.openid.conformance.condition.as.CheckPkceCodeVerifier;
 import net.openid.conformance.condition.as.CheckRequestClaimsParameterMemberValues;
 import net.openid.conformance.condition.as.CheckRequestClaimsParameterValues;
@@ -58,6 +63,8 @@ import net.openid.conformance.condition.as.EnsurePAREndpointRequestDoesNotContai
 import net.openid.conformance.condition.as.EnsureRequestObjectDoesNotContainRequestOrRequestUri;
 import net.openid.conformance.condition.as.EnsureRequestObjectDoesNotContainSubWithClientId;
 import net.openid.conformance.condition.as.EnsureResponseTypeIsCode;
+import net.openid.conformance.condition.as.EnsureSignedPAREndpointRequestContainsRequestParameter;
+import net.openid.conformance.condition.as.EnsureUnsignedPAREndpointRequestDoesNotContainRequestParameter;
 import net.openid.conformance.condition.as.ExtractClientCertificateFromRequestHeaders;
 import net.openid.conformance.condition.as.ExtractNonceFromAuthorizationRequest;
 import net.openid.conformance.condition.as.ExtractParAuthorizationCodeDpopBindingKey;
@@ -68,7 +75,6 @@ import net.openid.conformance.condition.as.FAPI2FinalEnsureMinimumServerKeyLengt
 import net.openid.conformance.condition.as.FAPI2ValidateRequestObjectSigningAlg;
 import net.openid.conformance.condition.as.FAPIValidateRequestObjectMediaType;
 import net.openid.conformance.condition.as.FilterUserInfoForScopes;
-import net.openid.conformance.condition.as.GenerateAccessTokenExpiration;
 import net.openid.conformance.condition.as.GenerateBearerAccessToken;
 import net.openid.conformance.condition.as.GenerateDpopAccessToken;
 import net.openid.conformance.condition.as.GenerateIdTokenClaims;
@@ -97,7 +103,6 @@ import net.openid.conformance.condition.as.ValidateRequestObjectSignature;
 import net.openid.conformance.condition.as.jarm.GenerateJARMResponseClaims;
 import net.openid.conformance.condition.as.jarm.SendJARMResponseWitResponseModeQuery;
 import net.openid.conformance.condition.as.jarm.SignJARMResponse;
-import net.openid.conformance.condition.as.par.CreatePAREndpointResponse;
 import net.openid.conformance.condition.as.par.EnsureAuthorizationRequestContainsOnlyExpectedParamsWhenUsingPAR;
 import net.openid.conformance.condition.as.par.EnsureAuthorizationRequestDoesNotContainRequestWhenUsingPAR;
 import net.openid.conformance.condition.as.par.EnsureRequestObjectContainsCodeChallengeWhenUsingPAR;
@@ -110,12 +115,12 @@ import net.openid.conformance.condition.common.CheckDistinctKeyIdValueInClientJW
 import net.openid.conformance.condition.common.CheckServerConfiguration;
 import net.openid.conformance.condition.common.EnsureIncomingTls12WithBCP195SecureCipherOrTls13;
 import net.openid.conformance.condition.common.EnsureIncomingTls13;
+import net.openid.conformance.condition.common.GrantManagementSupport;
 import net.openid.conformance.condition.common.RARSupport;
 import net.openid.conformance.condition.common.RARSupport.EnsureEffectiveAuthorizationEndpointRequestContainsValidRAR;
 import net.openid.conformance.condition.rs.ClearAccessTokenFromRequest;
 import net.openid.conformance.condition.rs.CreateFAPIAccountEndpointResponse;
 import net.openid.conformance.condition.rs.CreateKSAOBAccountRequestResponse;
-import net.openid.conformance.condition.rs.CreateOpenBankingAccountRequestResponse;
 import net.openid.conformance.condition.rs.CreateResourceEndpointDpopErrorResponse;
 import net.openid.conformance.condition.rs.CreateResourceServerDpopNonce;
 import net.openid.conformance.condition.rs.EnsureBearerAccessTokenNotInParams;
@@ -129,7 +134,6 @@ import net.openid.conformance.condition.rs.ExtractDpopProofFromHeader;
 import net.openid.conformance.condition.rs.ExtractFapiDateHeader;
 import net.openid.conformance.condition.rs.ExtractFapiIpAddressHeader;
 import net.openid.conformance.condition.rs.FAPIBrazilRsPathConstants;
-import net.openid.conformance.condition.rs.GenerateAccountRequestId;
 import net.openid.conformance.condition.rs.GenerateKSAAccountConsentId;
 import net.openid.conformance.condition.rs.LoadUserInfo;
 import net.openid.conformance.condition.rs.RequireDpopAccessToken;
@@ -160,6 +164,7 @@ import net.openid.conformance.variant.FAPI2SenderConstrainMethod;
 import net.openid.conformance.variant.FAPIClientType;
 import net.openid.conformance.variant.FAPIResponseMode;
 import net.openid.conformance.variant.ConfigurationFields;
+import net.openid.conformance.variant.GrantManagement;
 import net.openid.conformance.variant.VariantConfigurationFields;
 import net.openid.conformance.variant.VariantHidesConfigurationFields;
 import net.openid.conformance.variant.VariantNotApplicable;
@@ -176,7 +181,7 @@ import org.springframework.web.servlet.view.RedirectView;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-@ConfigurationFields({"server.jwks"})
+@ConfigurationFields({"server.jwks", "client.use_mtls_endpoint_aliases"})
 @VariantParameters({
 	ClientAuthType.class,
 	FAPI2FinalOPProfile.class,
@@ -184,11 +189,25 @@ import java.util.concurrent.atomic.AtomicBoolean;
 	FAPIClientType.class,
 	FAPI2AuthRequestMethod.class,
 	FAPI2SenderConstrainMethod.class,
-		AuthorizationRequestType.class,
+	AuthorizationRequestType.class,
+	GrantManagement.class,
 })
 @VariantNotApplicable(parameter = ClientAuthType.class, values = {
 	"none", "client_secret_basic", "client_secret_post", "client_secret_jwt"
 })
+// AU-CDR (CD210) permits exactly one combination; hide the others so the UI preselects it
+@VariantNotApplicableWhen(parameter = ClientAuthType.class, values = { "mtls" },
+	whenParameter = FAPI2FinalOPProfile.class, hasValues = { "consumerdataright_au" })
+@VariantNotApplicableWhen(parameter = FAPI2AuthRequestMethod.class, values = { "unsigned" },
+	whenParameter = FAPI2FinalOPProfile.class, hasValues = { "consumerdataright_au" })
+@VariantNotApplicableWhen(parameter = FAPI2SenderConstrainMethod.class, values = { "dpop" },
+	whenParameter = FAPI2FinalOPProfile.class, hasValues = { "consumerdataright_au" })
+@VariantNotApplicableWhen(parameter = FAPIResponseMode.class, values = { "plain_response" },
+	whenParameter = FAPI2FinalOPProfile.class, hasValues = { "consumerdataright_au" })
+@VariantNotApplicableWhen(parameter = FAPIClientType.class, values = { "plain_oauth" },
+	whenParameter = FAPI2FinalOPProfile.class, hasValues = { "consumerdataright_au" })
+@VariantNotApplicableWhen(parameter = AuthorizationRequestType.class, values = { "rar" },
+	whenParameter = FAPI2FinalOPProfile.class, hasValues = { "consumerdataright_au" })
 @VariantConfigurationFields(parameter = FAPI2FinalOPProfile.class, value = "openbanking_brazil", configurationFields = {
 	"directory.keystore"
 })
@@ -230,6 +249,23 @@ import java.util.concurrent.atomic.AtomicBoolean;
 	whenParameter = FAPI2FinalOPProfile.class,
 	hasValues = {"fapi_client_credentials_grant"}
 )
+// Grant management is only certifiable for generic FAPI, where it is an opt-in capability, and for
+// Chile, whose profile requires it. Every other profile - including the client credentials grant, which
+// has no authorization flow to produce a grant at all - must not offer the choice.
+@VariantNotApplicableWhen(
+	parameter = GrantManagement.class,
+	values = {"enabled"},
+	whenParameter = FAPI2FinalOPProfile.class,
+	hasValues = {"consumerdataright_au", "openbanking_brazil", "connectid_au", "cbuae",
+		"ksa", "fapi_client_credentials_grant", "vci", "vci_haip"}
+)
+// Grant management is part of the Chile profile, so it is not something the tester can turn off there
+@VariantNotApplicableWhen(
+	parameter = GrantManagement.class,
+	values = {"disabled"},
+	whenParameter = FAPI2FinalOPProfile.class,
+	hasValues = {"openbanking_chile"}
+)
 @VariantConfigurationFields(parameter = ClientAuthType.class, value = "client_attestation", configurationFields = {
 	"client_attestation.issuer",
 	"client_attestation.trust_anchor",
@@ -238,7 +274,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 })
 public abstract class AbstractFAPI2SPFinalClientTest extends AbstractTestModule {
 
-	public static final String ACCOUNT_REQUESTS_PATH = "open-banking/v1.1/account-requests";
 	public static final String ACCOUNTS_PATH = "open-banking/v1.1/accounts";
 	protected Class<? extends Condition> addTokenEndpointAuthMethodSupported;
 	protected Class<? extends ConditionSequence> validateClientAuthenticationSteps;
@@ -265,9 +300,14 @@ public abstract class AbstractFAPI2SPFinalClientTest extends AbstractTestModule 
 
 	protected AuthorizationRequestType authorizationRequestType;
 
-	protected boolean startingShutdown = false;
+	// volatile: written while the env lock is held, but both routers read it after
+	// setStatus(WAITING) has released that lock, so the visibility guarantee would
+	// otherwise rest on a happens-before edge from a lock that is no longer held.
+	protected volatile boolean startingShutdown = false;
 
 	protected Boolean profileRequiresMtlsEverywhere;
+
+	protected Boolean isGrantManagement;
 
 	protected long waitTimeoutSeconds = 5;
 
@@ -384,6 +424,86 @@ public abstract class AbstractFAPI2SPFinalClientTest extends AbstractTestModule 
 		return fapi2SenderConstrainMethod == FAPI2SenderConstrainMethod.MTLS;
 	}
 
+	/**
+	 * Whether the client is expected to call the token endpoint over an mTLS secured
+	 * connection for the current variant selection; mirrors the dispatch checks in
+	 * {@link #handleClientRequestForPath} / {@link #handleClientRequestForMtlsPath}.
+	 */
+	protected boolean tokenEndpointRequiresMtls() {
+		return clientAuthType == ClientAuthType.MTLS || isMTLSConstrain() || profileRequiresMtlsEverywhere;
+	}
+
+	/**
+	 * Whether the client is expected to call the userinfo endpoint over an mTLS secured
+	 * connection for the current variant selection; mirrors the dispatch checks in
+	 * {@link #handleClientRequestForPath} / {@link #handleClientRequestForMtlsPath}. Unlike
+	 * {@link #tokenEndpointRequiresMtls()} / {@link #parEndpointRequiresMtls()}, this is not
+	 * gated by profileRequiresMtlsEverywhere: userinfo is a resource endpoint, not a
+	 * client-authenticated one, so whether it needs mTLS depends only on whether the access
+	 * token it accepts is certificate-bound (isMTLSConstrain()) - a DPoP-bound token is
+	 * accessed at the plain root even in an "everywhere" ecosystem, since presenting a client
+	 * certificate there proves nothing about the DPoP-bound token being presented.
+	 */
+	protected boolean userinfoEndpointRequiresMtls() {
+		return isMTLSConstrain();
+	}
+
+	/**
+	 * Whether the client is expected to call the accounts endpoint over an mTLS secured
+	 * connection for the current variant selection; mirrors the dispatch checks in
+	 * {@link #handleClientRequestForPath} / {@link #handleClientRequestForMtlsPath}. See
+	 * {@link #userinfoEndpointRequiresMtls()} for why this is not gated by
+	 * profileRequiresMtlsEverywhere.
+	 */
+	protected boolean accountsEndpointRequiresMtls() {
+		return isMTLSConstrain();
+	}
+
+	/**
+	 * Whether the client is expected to call the PAR endpoint over an mTLS secured
+	 * connection for the current variant selection; mirrors the dispatch checks in
+	 * {@link #handleClientRequestForPath} / {@link #handleClientRequestForMtlsPath}.
+	 */
+	protected boolean parEndpointRequiresMtls() {
+		return clientAuthType == ClientAuthType.MTLS || profileRequiresMtlsEverywhere;
+	}
+
+	/**
+	 * Hook for the "no mtls_endpoint_aliases" test flavor (issue #1048). Default: no-op — the
+	 * default happy path always advertises mtls_endpoint_aliases per RFC8705 section 5, and
+	 * correct alias usage is enforced by the use_mtls_endpoint_aliases-driven checks in
+	 * handleClientRequestForPath/handleClientRequestForMtlsPath.
+	 */
+	protected void adjustServerConfigurationForMtlsEndpointAliasesVariant() {
+	}
+
+	/**
+	 * Per FAPI2-SP-FINAL-5.2.2.1 ("MTLS ecosystems"), "client implementations shall use client
+	 * metadata use_mtls_endpoint_aliases. Check if this metadata parameter is present and set.
+	 */
+	private boolean clientRequestsMtlsEndpointAliases() {
+		JsonElement el = env.getElementFromObject("client", "use_mtls_endpoint_aliases");
+		if (el == null || el.isJsonNull()) {
+			return false;
+		}
+		if (!el.isJsonPrimitive() || !el.getAsJsonPrimitive().isBoolean()) {
+			throw new TestFailureException(getId(),
+				"'use_mtls_endpoint_aliases' in the client configuration must be a boolean");
+		}
+		return OIDFJSON.getBoolean(el);
+	}
+
+	/**
+	 * Whether use_mtls_endpoint_aliases obliges the client to call the given endpoint at its
+	 * mTLS alias. The flag only covers aliases the server declares (FAPI2-SP-FINAL-5.2.2.1.1);
+	 * for an endpoint with no alias in mtls_endpoint_aliases, RFC8705 section 5 has the client
+	 * use the conventional endpoint.
+	 */
+	private boolean clientMustUseMtlsAlias(String endpointName) {
+		return clientRequestsMtlsEndpointAliases()
+			&& env.getElementFromObject("server", "mtls_endpoint_aliases." + endpointName) != null;
+	}
+
 	@Override
 	public void configure(JsonObject config, String baseUrl, String externalUrlOverride, String baseMtlsUrl) {
 		env.putString("base_url", baseUrl);
@@ -405,6 +525,7 @@ public abstract class AbstractFAPI2SPFinalClientTest extends AbstractTestModule 
 		fapi2AuthRequestMethod = getVariant(FAPI2AuthRequestMethod.class);
 		fapi2SenderConstrainMethod = getVariant(FAPI2SenderConstrainMethod.class);
 		authorizationRequestType = getVariant(AuthorizationRequestType.class);
+		isGrantManagement = getVariant(GrantManagement.class) == GrantManagement.ENABLED;
 
 		profileRequiresMtlsEverywhere = profileBehavior.requiresMtlsEverywhere();
 
@@ -467,7 +588,19 @@ public abstract class AbstractFAPI2SPFinalClientTest extends AbstractTestModule 
 			callAndStopOnFailure(AddSupportedAuthorizationTypesToServerConfiguration.class);
 		}
 
+		if (isGrantManagement) {
+			// without this a spec-following client has no reason to use grant management at all
+			callAndStopOnFailure(GrantManagementSupport.AddGrantManagementToServerConfiguration.class, "GM-7.1");
+		}
+
+		adjustServerConfigurationForMtlsEndpointAliasesVariant();
+
+		call(condition(AddConfiguredScopesToServerConfiguration.class).requirement("OIDCD-3"));
+
 		callAndStopOnFailure(CheckServerConfiguration.class);
+		if (fapiClientType == FAPIClientType.OIDC && !profileBehavior.isClientCredentialsGrantOnly()) {
+			callAndStopOnFailure(EnsureServerConfigurationHasRequiredOidcMetadata.class, "OIDCD-3");
+		}
 
 		callAndStopOnFailure(FAPI2FinalEnsureMinimumServerKeyLength.class, "FAPI2-SP-FINAL-5.4.1-2", "FAPI2-SP-FINAL-5.4.1-3");
 
@@ -596,6 +729,9 @@ public abstract class AbstractFAPI2SPFinalClientTest extends AbstractTestModule 
 		}
 		callAndContinueOnFailure(AugmentRealJwksWithDecoys.class, ConditionResult.WARNING, "FAPI2-SP-FINAL-5.4.3-3");
 		callAndStopOnFailure(SetRsaAltServerJwks.class);
+		// published in all RP tests so the check does not depend on when the client last fetched/cached
+		// the JWKS; must stay after SetRsaAltServerJwks, which rebuilds server_public_jwks
+		callAndStopOnFailure(AddUnusableKeysToServerPublicJwks.class, "RFC7517-5");
 	}
 
 	@Override
@@ -619,7 +755,7 @@ public abstract class AbstractFAPI2SPFinalClientTest extends AbstractTestModule 
 
 		call(exec().mapKey("client_request", requestId));
 
-		callAndContinueOnFailure(EnsureIncomingTls12WithBCP195SecureCipherOrTls13.class, ConditionResult.WARNING, "FAPI2-SP-FINAL-5.2.1-1,FAPI2-SP-FINAL-5.2.1-3", "FAPI2-SP-FINAL-5.2.1-3");
+		callAndContinueOnFailure(EnsureIncomingTls12WithBCP195SecureCipherOrTls13.class, ConditionResult.WARNING, "FAPI2-SP-FINAL-5.2.1-1", "FAPI2-SP-FINAL-5.2.1-2", "FAPI2-SP-FINAL-5.2.1-3");
 		callAndContinueOnFailure(EnsureIncomingTls13.class, ConditionResult.WARNING, "RFC9325-3.1.1");
 
 		call(exec().unmapKey("client_request"));
@@ -657,65 +793,56 @@ public abstract class AbstractFAPI2SPFinalClientTest extends AbstractTestModule 
 
 	protected Object handleClientRequestForPath(String requestId, String path){
 		if (path.equals("authorize")) {
-			if(startingShutdown){
-				throw new TestFailureException(getId(), "Client has incorrectly called '" + path + "' after receiving a response that must cause it to stop interacting with the server");
-			}
+			refuseIfStartingShutdown(path);
 			return authorizationEndpoint(requestId);
 		} else if (path.equals("token")) {
-			if(startingShutdown){
-				throw new TestFailureException(getId(), "Client has incorrectly called '" + path + "' after receiving a response that must cause it to stop interacting with the server");
-			}
-			if (profileRequiresMtlsEverywhere) {
-				throw new TestFailureException(getId(), "This ecosystems requires that the token endpoint is called over an mTLS secured connection " +
+			refuseIfStartingShutdown(path);
+			if (tokenEndpointRequiresMtls()) {
+				throw new TestFailureException(getId(), "The token endpoint must be called over an mTLS secured connection " +
 					"using the token_endpoint found in mtls_endpoint_aliases.");
-			} else {
-				return tokenEndpoint(requestId);
 			}
+			if (clientMustUseMtlsAlias("token_endpoint")) {
+				throw new TestFailureException(getId(), "invalid_client",
+					"The token endpoint must be called over an mTLS secured connection because use_mtls_endpoint_aliases is set in the client configuration.");
+			}
+			return tokenEndpoint(requestId);
 		} else if (path.equals("jwks")) {
 			return jwksEndpoint();
 		} else if (path.equals("userinfo")) {
-			if(startingShutdown){
-				throw new TestFailureException(getId(), "Client has incorrectly called '" + path + "' after receiving a response that must cause it to stop interacting with the server");
-			}
-			if (isMTLSConstrain()) {
+			refuseIfStartingShutdown(path);
+			if (userinfoEndpointRequiresMtls()) {
 				throw new TestFailureException(getId(), "The userinfo endpoint must be called over an mTLS secured connection.");
 			}
 			return userinfoEndpoint(requestId);
 		} else if (path.equals(".well-known/openid-configuration")) {
 			return discoveryEndpoint();
 		} else if (path.equals("par")) {
-			if(startingShutdown){
-				throw new TestFailureException(getId(), "Client has incorrectly called '" + path + "' after receiving a response that must cause it to stop interacting with the server");
+			refuseIfStartingShutdown(path);
+			if (parEndpointRequiresMtls()) {
+				throw new TestFailureException(getId(), "The PAR endpoint must be called over an mTLS secured connection " +
+					"using the pushed_authorization_request_endpoint found in mtls_endpoint_aliases.");
 			}
-			if(profileRequiresMtlsEverywhere) {
-				throw new TestFailureException(getId(), "In this ecosystem, the PAR endpoint must be called over an mTLS " +
-					"secured connection using the pushed_authorization_request_endpoint found in mtls_endpoint_aliases.");
-			}
-			if (clientAuthType == ClientAuthType.MTLS) {
-				throw new TestFailureException(getId(), "The PAR endpoint must be called over an mTLS secured connection when using MTLS client authentication.");
+			if (clientMustUseMtlsAlias("pushed_authorization_request_endpoint")) {
+				throw new TestFailureException(getId(), "invalid_client",
+					"The PAR endpoint must be called over an mTLS secured connection because use_mtls_endpoint_aliases is set in the client configuration.");
 			}
 			return parEndpoint(requestId);
 		} else if (path.equals(ACCOUNTS_PATH)) {
-			if(startingShutdown){
-				throw new TestFailureException(getId(), "Client has incorrectly called '" + path + "' after receiving a response that must cause it to stop interacting with the server");
-			}
+			refuseIfStartingShutdown(path);
 
-			if (isMTLSConstrain()) {
+			if (accountsEndpointRequiresMtls()) {
 				throw new TestFailureException(getId(), "The accounts endpoint must be called over an mTLS secured connection.");
 			}
 
 			return accountsEndpoint(requestId);
 		}
 		if (profileBehavior.claimsHttpPath(path)) {
-			if (startingShutdown) {
-				throw new TestFailureException(getId(), "Client has incorrectly called '" + path + "' after receiving a response that must cause it to stop interacting with the server");
-			}
+			refuseIfStartingShutdown(path);
 			setStatus(Status.RUNNING);
 			try {
 				FAPI2ClientProfileBehavior.PathDispatch dispatch = profileBehavior.getProfileSpecificPathDispatch(requestId, path);
 				if (dispatch != null) {
-					call(dispatch.sequence());
-					return dispatch.responseBuilder().apply(this);
+					return runPathDispatch(dispatch, requestId);
 				}
 				return profileBehavior.handleProfileSpecificPath(requestId, path);
 			} finally {
@@ -723,6 +850,24 @@ public abstract class AbstractFAPI2SPFinalClientTest extends AbstractTestModule 
 			}
 		}
 		throw new TestFailureException(getId(), "Got unexpected HTTP call to " + path);
+	}
+
+	/**
+	 * Drive a profile-behavior {@link FAPI2ClientProfileBehavior.PathDispatch}: open its
+	 * log block, map {@code incoming_request} to the raw request, run the sequence, build
+	 * the response while the mapping is still live (so the builder can read the raw
+	 * request and everything the sequence's conditions produced, in order), then close
+	 * the block. Cleanup runs in a finally so a failing sequence or builder still unmaps
+	 * and closes the block in the failure log. Does not manage test status — callers do.
+	 */
+	protected Object runPathDispatch(FAPI2ClientProfileBehavior.PathDispatch dispatch, String requestId) {
+		call(exec().startBlock(dispatch.blockName()).mapKey("incoming_request", requestId));
+		try {
+			call(dispatch.sequence());
+			return dispatch.responseBuilder().apply(this);
+		} finally {
+			call(exec().unmapKey("incoming_request").endBlock());
+		}
 	}
 
 	@Override
@@ -736,27 +881,54 @@ public abstract class AbstractFAPI2SPFinalClientTest extends AbstractTestModule 
 
 		call(exec().mapKey("client_request", requestId));
 
-		callAndContinueOnFailure(EnsureIncomingTls12WithBCP195SecureCipherOrTls13.class, ConditionResult.WARNING, "FAPI2-SP-FINAL-5.2.1-1,FAPI2-SP-FINAL-5.2.1-3", "FAPI2-SP-FINAL-5.2.1-3");
+		callAndContinueOnFailure(EnsureIncomingTls12WithBCP195SecureCipherOrTls13.class, ConditionResult.WARNING, "FAPI2-SP-FINAL-5.2.1-1", "FAPI2-SP-FINAL-5.2.1-2", "FAPI2-SP-FINAL-5.2.1-3");
 		callAndContinueOnFailure(EnsureIncomingTls13.class, ConditionResult.WARNING, "RFC9325-3.1.1");
 
 		call(exec().unmapKey("client_request"));
 
 		setStatus(Status.WAITING);
 
+		// as in handleClientRequestForPath, refuse every endpoint once the test has sent a
+		// response that must cause the client to stop interacting with the server
+		refuseIfStartingShutdown(path);
+
+		return handleClientRequestForMtlsPath(requestId, path);
+	}
+
+	/**
+	 * Dispatches an mTLS request to the endpoint that handles it. Subclasses that add endpoints override
+	 * this rather than {@link #handleHttpMtls}, so that the TLS checks above still run on their requests.
+	 */
+	protected Object handleClientRequestForMtlsPath(String requestId, String path) {
 		if (path.equals("token")) {
+			if (clientAuthType != ClientAuthType.MTLS && !isMTLSConstrain() && !profileRequiresMtlsEverywhere
+					&& !clientRequestsMtlsEndpointAliases()) {
+				throw new TestFailureException(getId(), "invalid_client",
+					"The token endpoint was called over an mTLS secured connection, but this is not " +
+					"expected when using " + clientAuthType + " client authentication with " +
+					fapi2SenderConstrainMethod + " sender-constraining and without " +
+					"use_mtls_endpoint_aliases. The regular (non-mTLS) token_endpoint must be used.");
+			}
 			return tokenEndpoint(requestId);
 		} else if (path.equals(ACCOUNTS_PATH) || path.equals(FAPIBrazilRsPathConstants.BRAZIL_ACCOUNTS_PATH)) {
-			if (!isMTLSConstrain()) {
+			if (!accountsEndpointRequiresMtls()) {
 				throw new TestFailureException(getId(), "The accounts endpoint must not be called over an mTLS secured connection.");
 			}
 
 			return accountsEndpoint(requestId);
 		} else if (path.equals("userinfo")) {
+			return userinfoEndpoint(requestId);
+		} else if (path.equals("par")) {
 			if(startingShutdown){
 				throw new TestFailureException(getId(), "Client has incorrectly called '" + path + "' after receiving a response that must cause it to stop interacting with the server");
 			}
-			return userinfoEndpoint(requestId);
-		} else if (path.equals("par")) {
+			if (!parEndpointRequiresMtls() && !clientRequestsMtlsEndpointAliases()) {
+				throw new TestFailureException(getId(), "invalid_client",
+					"The PAR endpoint was called over an mTLS secured connection, but this is not " +
+					"expected when using " + clientAuthType + " client authentication without " +
+					"use_mtls_endpoint_aliases. The regular (non-mTLS) " +
+					"pushed_authorization_request_endpoint must be used.");
+			}
 			return parEndpoint(requestId);
 		}
 		if (profileBehavior.claimsHttpMtlsPath(path)) {
@@ -893,8 +1065,37 @@ public abstract class AbstractFAPI2SPFinalClientTest extends AbstractTestModule 
 
 	protected void checkMtlsCertificate() {
 		callAndContinueOnFailure(ExtractClientCertificateFromRequestHeaders.class, ConditionResult.FAILURE);
-		callAndStopOnFailure(CheckForClientCertificate.class, ConditionResult.FAILURE, "FAPI2-SP-FINAL-5.3.2.1-4");
+		callAndStopOnFailure(CheckForClientCertificate.class, ConditionResult.FAILURE, "FAPI2-SP-FINAL-5.3.2.1-4", "FAPI2-SP-FINAL-5.3.2.1-5");
 		callAndContinueOnFailure(EnsureClientCertificateMatches.class, ConditionResult.FAILURE);
+	}
+
+	/**
+	 * Per FAPI2-SP-FINAL-5.2.2.1.1, a client that has declared use_mtls_endpoint_aliases=true is
+	 * expected to present its certificate at the TLS layer for every aliased endpoint call it
+	 * makes, even when a different mechanism (private_key_jwt/client_attestation) is used for
+	 * client authentication. The certificate isn't used as the OAuth client-authentication
+	 * mechanism here, but client.certificate is still a registered value (it's an unconditional
+	 * {@code configurationFields} entry on every FAPI2SPFinal client-test module, not gated to
+	 * ClientAuthType.MTLS), so this checks it the same way checkMtlsCertificate() does for the
+	 * mTLS-client-auth case - the only difference is the FAPI2-SP-FINAL-5.2.2.1.1 citation, since
+	 * this is testing alias usage rather than mTLS client authentication itself.
+	 *
+	 * Note on spec strictness: neither 5.2.2.1.1 (which only defines the use_mtls_endpoint_aliases
+	 * parameter) nor its parent 5.2.2.1 (the "shall use ... for endpoint communications" MUST
+	 * clause) explicitly says a client must present a certificate at the TLS layer when it isn't
+	 * using MTLS client authentication - RFC8705's mtls_endpoint_aliases mechanism is normally
+	 * associated with MTLS client auth / certificate-bound tokens, and use_mtls_endpoint_aliases is
+	 * defined precisely to extend alias usage "even beyond" those cases, without spelling out what
+	 * a non-MTLS-authenticating client should present at that listener instead. Enforcing
+	 * certificate presentation here at FAILURE severity is this suite's interpretation of what
+	 * "using the alias" should mean in practice (the whole point of an MTLS-designated listener),
+	 * not a verbatim requirement - flagged per this project's convention of surfacing spec
+	 * ambiguity rather than silently picking one reading.
+	 */
+	protected void checkMtlsCertificateForAliasUse() {
+		callAndContinueOnFailure(ExtractClientCertificateFromRequestHeaders.class, ConditionResult.FAILURE, "FAPI2-SP-FINAL-5.2.2.1.1");
+		callAndStopOnFailure(CheckForClientCertificate.class, ConditionResult.FAILURE, "FAPI2-SP-FINAL-5.2.2.1.1");
+		callAndContinueOnFailure(EnsureClientCertificateMatches.class, ConditionResult.FAILURE, "FAPI2-SP-FINAL-5.2.2.1.1");
 	}
 
 	/**
@@ -987,6 +1188,8 @@ public abstract class AbstractFAPI2SPFinalClientTest extends AbstractTestModule 
 			// (This differs to the token endpoint, where an MTLS certificate must always be presented, as one is
 			// required to bind the issued access token to.)
 			checkMtlsCertificate();
+		} else if (clientMustUseMtlsAlias("pushed_authorization_request_endpoint")) {
+			checkMtlsCertificateForAliasUse();
 		}
 
 		if(clientAuthType == ClientAuthType.PRIVATE_KEY_JWT) {
@@ -1000,9 +1203,18 @@ public abstract class AbstractFAPI2SPFinalClientTest extends AbstractTestModule 
 	}
 
 	protected void extractParEndpointRequest() {
-		skipIfElementMissing("par_endpoint_http_request", "body_form_params.request", ConditionResult.INFO, ExtractRequestObjectFromPAREndpointRequest.class, ConditionResult.FAILURE, "PAR-3");
+		if (fapi2AuthRequestMethod == FAPI2AuthRequestMethod.SIGNED_NON_REPUDIATION) {
+			callAndStopOnFailure(EnsureSignedPAREndpointRequestContainsRequestParameter.class, "FAPI2-MS-ID1-5.3.2-1");
+			callAndStopOnFailure(ExtractRequestObjectFromPAREndpointRequest.class, "PAR-3");
+			if (clientAuthType == ClientAuthType.PRIVATE_KEY_JWT) {
+				callAndContinueOnFailure(CheckForUnexpectedParametersInSignedPAREndpointRequestWithClientAssertion.class, ConditionResult.FAILURE, "PAR-3");
+			} else {
+				callAndContinueOnFailure(CheckForUnexpectedParametersInSignedPAREndpointRequest.class, ConditionResult.FAILURE, "PAR-3");
+			}
+		} else {
+			callAndStopOnFailure(EnsureUnsignedPAREndpointRequestDoesNotContainRequestParameter.class);
+		}
 		callAndStopOnFailure(EnsurePAREndpointRequestDoesNotContainRequestUriParameter.class, "PAR-2.1");
-		call(profileBehavior.additionalParRequestChecks());
 		skipIfElementMissing("authorization_request_object", "jwe_header", ConditionResult.INFO, ValidateEncryptedRequestObjectHasKid.class, ConditionResult.FAILURE, "OIDCC-10.2", "OIDCC-10.2.1");
 	}
 
@@ -1025,13 +1237,22 @@ public abstract class AbstractFAPI2SPFinalClientTest extends AbstractTestModule 
 
 		call(profileBehavior.validateParRequestInteractionId());
 
-		ResponseEntity<Object> responseEntity = null;
+		// the use_dpop_nonce challenge has to come first: it is what makes the client repeat the request
+		// with a nonce, and only that repeated request is the one a subclass's custom error is about. A
+		// custom error returned to the first, nonce-less request would end the flow before the DPoP
+		// handshake that every DPoP test depends on had happened at all.
+		ResponseEntity<Object> responseEntity;
 		if(isDpopConstrain() && !Strings.isNullOrEmpty(env.getString("par_endpoint_dpop_nonce_error"))) {
 			callAndContinueOnFailure(CreatePAREndpointDpopErrorResponse.class, ConditionResult.FAILURE);
 			responseEntity = new ResponseEntity<>(env.getObject("par_endpoint_response"), headersFromJson(env.getObject("par_endpoint_response_headers")), HttpStatus.valueOf(env.getInteger("par_endpoint_response_http_status").intValue()));
-		}  else {
-			JsonObject parResponse = createPAREndpointResponse();
-			responseEntity = new ResponseEntity<>(parResponse, headersFromJson(env.getObject("par_endpoint_response_headers")), HttpStatus.CREATED);
+		} else {
+			ResponseEntity<Object> customErrorResponse = createPAREndpointCustomErrorResponse();
+			if (customErrorResponse != null) {
+				responseEntity = customErrorResponse;
+			} else {
+				JsonObject parResponse = createPAREndpointResponse();
+				responseEntity = new ResponseEntity<>(parResponse, headersFromJson(env.getObject("par_endpoint_response_headers")), HttpStatus.CREATED);
+			}
 		}
 
 		setStatus(Status.WAITING);
@@ -1040,10 +1261,19 @@ public abstract class AbstractFAPI2SPFinalClientTest extends AbstractTestModule 
 		return responseEntity;
 	}
 
+	/**
+	 * Hook for subclasses to return a custom error response from the PAR endpoint.
+	 * Called after request parsing and validation, before the normal PAR response is created.
+	 * Return null to use the default PAR endpoint handling.
+	 */
+	protected ResponseEntity<Object> createPAREndpointCustomErrorResponse() {
+		return null;
+	}
+
 	protected void addCustomValuesToParResponse() {}
 
 	protected JsonObject createPAREndpointResponse() {
-		callAndStopOnFailure(CreatePAREndpointResponse.class, "PAR-2.2");
+		callAndStopOnFailure(profileBehavior.getCreatePAREndpointResponseCondition(), "PAR-2.2");
 		addCustomValuesToParResponse();
 		JsonObject parResponse = env.getObject("par_endpoint_response");
 		return parResponse;
@@ -1107,6 +1337,19 @@ public abstract class AbstractFAPI2SPFinalClientTest extends AbstractTestModule 
 		return new ResponseEntity<Object>(jwks, HttpStatus.OK);
 	}
 
+	/**
+	 * Subclasses must never refuse the token endpoint unconditionally in an override. The
+	 * KSA, Open Banking UK and Open Banking Brazil profiles all require the client to obtain
+	 * a client_credentials access token and create a consent <em>before</em> it makes any
+	 * authorization or PAR request, so an override that throws unconditionally rejects the
+	 * very first request of the test, long before the fault the module exists to test has
+	 * been injected (see https://gitlab.com/openid/conformance-suite/-/issues/1933).
+	 *
+	 * <p>Refusing endpoints after the fault has been sent needs no override at all: both
+	 * request routers call {@link #refuseIfStartingShutdown(String)} for every path once
+	 * {@link #startWaitingForTimeout()} has run, and
+	 * {@link #getResponseClientMustStopAfter()} lets a module name the fault it injected.
+	 */
 	protected Object tokenEndpoint(String requestId) {
 
 		setStatus(Status.RUNNING);
@@ -1123,6 +1366,8 @@ public abstract class AbstractFAPI2SPFinalClientTest extends AbstractTestModule 
 
 		if (clientAuthType == ClientAuthType.MTLS || isMTLSConstrain()  || profileRequiresMtlsEverywhere) {
 			checkMtlsCertificate();
+		} else if (clientMustUseMtlsAlias("token_endpoint")) {
+			checkMtlsCertificateForAliasUse();
 		}
 
 		if(clientAuthType == ClientAuthType.PRIVATE_KEY_JWT) {
@@ -1177,9 +1422,12 @@ public abstract class AbstractFAPI2SPFinalClientTest extends AbstractTestModule 
 			callAndStopOnFailure(ValidateRefreshToken.class);
 
 			issueAccessToken();
-			issueRefreshToken(); // rotate refresh token
+			if (profileBehavior.shouldRotateRefreshTokens()) {
+				issueRefreshToken(); // rotate refresh token
+			}
 			env.removeNativeValue("id_token");
 			callAndStopOnFailure(CreateTokenEndpointResponse.class);
+			call(profileBehavior.customizeTokenEndpointResponse());
 			responseObject = new ResponseEntity<>(env.getObject("token_endpoint_response"), headersFromJson(env.getObject("token_endpoint_response_headers")), HttpStatus.OK);
 
 			// Create a new DPoP nonce
@@ -1208,7 +1456,7 @@ public abstract class AbstractFAPI2SPFinalClientTest extends AbstractTestModule 
 		} else {
 
 			callAndStopOnFailure(generateSenderConstrainedAccessToken);
-			callAndContinueOnFailure(GenerateAccessTokenExpiration.class, ConditionResult.INFO);
+			callAndContinueOnFailure(profileBehavior.getGenerateAccessTokenExpirationCondition(), ConditionResult.INFO);
 
 			modifyAccessToken();
 			callAndStopOnFailure(CreateTokenEndpointResponse.class);
@@ -1280,6 +1528,11 @@ public abstract class AbstractFAPI2SPFinalClientTest extends AbstractTestModule 
 		if (authorizationRequestType == AuthorizationRequestType.RAR) {
 			callAndStopOnFailure(RARSupport.AddRarToTokenEndpointResponse.class);
 		}
+		if (isGrantManagement) {
+			callAndStopOnFailure(GrantManagementSupport.AddGrantIdToTokenEndpointResponse.class, "GM-5.5");
+		}
+		// last, so a profile can still adjust anything the generic steps above added
+		call(profileBehavior.customizeTokenEndpointResponse());
 	}
 
 	protected void setAuthorizationEndpointRequestParamsForHttpMethod() {
@@ -1336,7 +1589,7 @@ public abstract class AbstractFAPI2SPFinalClientTest extends AbstractTestModule 
 
 		if (fapiClientType == FAPIClientType.OIDC) {
 			skipIfElementMissing(CreateEffectiveAuthorizationRequestParameters.ENV_KEY, "claims", ConditionResult.INFO,
-				CheckForUnexpectedClaimsInClaimsParameter.class, ConditionResult.WARNING, "OIDCC-5.5");
+				profileBehavior.getCheckForUnexpectedClaimsInClaimsParameterCondition(), ConditionResult.WARNING, "OIDCC-5.5");
 			skipIfElementMissing(CreateEffectiveAuthorizationRequestParameters.ENV_KEY, "claims", ConditionResult.INFO,
 				CheckForUnexpectedOpenIdClaims.class, ConditionResult.WARNING, "OIDCC-5.1", "OIDCC-5.5.1.1", "BrazilOB-7.2.2-8", "BrazilOB-7.2.2-10", "OBSP-3.4");
 			skipIfElementMissing(CreateEffectiveAuthorizationRequestParameters.ENV_KEY, "claims", ConditionResult.INFO,
@@ -1549,50 +1802,6 @@ public abstract class AbstractFAPI2SPFinalClientTest extends AbstractTestModule 
 		callAndContinueOnFailure(CreateResourceEndpointDpopErrorResponse.class, ConditionResult.FAILURE);
 	}
 
-	/**
-	 * OpenBanking account request API
-	 *
-	 * @param requestId
-	 * @return
-	 */
-	protected Object accountRequestsEndpoint(String requestId) {
-
-		setStatus(Status.RUNNING);
-
-		call(exec().startBlock("Account request endpoint")
-			.mapKey("incoming_request", requestId));
-
-		checkResourceEndpointRequest(true);
-
-		ResponseEntity<Object> responseObject = null;
-		if(isDpopConstrain() && !Strings.isNullOrEmpty(env.getString("resource_endpoint_dpop_nonce_error"))) {
-			createResourceEndpointDpopErrorResponse();
-			responseObject = new ResponseEntity<>(env.getObject("resource_endpoint_response"), headersFromJson(env.getObject("resource_endpoint_response_headers")), HttpStatus.valueOf(env.getInteger("resource_endpoint_response_http_status").intValue()));
-		} else {
-			// TODO: should we clear the old headers?
-			callAndStopOnFailure(GenerateAccountRequestId.class);
-			exposeEnvString("account_request_id");
-
-		callAndStopOnFailure(CreateFapiInteractionIdIfNeeded.class, "FAPI2-IMP-2.1.1");
-
-		callAndStopOnFailure(CreateOpenBankingAccountRequestResponse.class);
-
-		JsonObject accountRequestResponse = env.getObject("account_request_response");
-		JsonObject headerJson = env.getObject("account_request_response_headers");
-
-			callAndStopOnFailure(ClearAccessTokenFromRequest.class);
-			responseObject = new ResponseEntity<>(accountRequestResponse, headersFromJson(headerJson), HttpStatus.OK);
-			if(requireResourceServerEndpointDpopNonce()) {
-				callAndContinueOnFailure(CreateResourceServerDpopNonce.class, ConditionResult.INFO);
-			}
-		}
-		call(exec().unmapKey("incoming_request").endBlock());
-
-		setStatus(Status.WAITING);
-
-		return responseObject;
-	}
-
 	protected Object ksaAccountRequestEndpoint(String requestId) {
 		setStatus(Status.RUNNING);
 		call(exec().startBlock("New consent endpoint").mapKey("incoming_request", requestId));
@@ -1720,11 +1929,6 @@ public abstract class AbstractFAPI2SPFinalClientTest extends AbstractTestModule 
 		initProfileBehavior(new ClientCredentialsGrantClientProfileBehavior());
 	}
 
-	@VariantSetup(parameter = FAPI2FinalOPProfile.class, value = "openbanking_uk")
-	public void setupOpenBankingUk() {
-		initProfileBehavior(new OpenBankingUkClientProfileBehavior());
-	}
-
 	@VariantSetup(parameter = FAPI2FinalOPProfile.class, value = "consumerdataright_au")
 	public void setupConsumerDataRightAu() {
 		initProfileBehavior(new ConsumerDataRightAuClientProfileBehavior());
@@ -1733,6 +1937,11 @@ public abstract class AbstractFAPI2SPFinalClientTest extends AbstractTestModule 
 	@VariantSetup(parameter = FAPI2FinalOPProfile.class, value = "openbanking_brazil")
 	public void setupOpenBankingBrazil() {
 		initProfileBehavior(new OpenBankingBrazilClientProfileBehavior());
+	}
+
+	@VariantSetup(parameter = FAPI2FinalOPProfile.class, value = "openbanking_chile")
+	public void setupOpenBankingChile() {
+		initProfileBehavior(new OpenBankingChileClientProfileBehavior());
 	}
 
 	@VariantSetup(parameter = FAPI2FinalOPProfile.class, value = "connectid_au")
@@ -1784,6 +1993,23 @@ public abstract class AbstractFAPI2SPFinalClientTest extends AbstractTestModule 
 		validateSenderConstrainedTokenSteps = RequireDpopAccessToken.class;
 		validateSenderConstrainedClientCredentialAccessTokenSteps = RequireDpopClientCredentialAccessToken.class;
 		senderConstrainTokenRequestHelper = new DPopTokenRequestHelper();
+	}
+
+	/**
+	 * The response this test sent that obliges the client to stop interacting with the
+	 * server. Completes the sentence "Client has incorrectly called '&lt;path&gt;' after
+	 * receiving ..." in the refusal thrown for any request made after
+	 * {@link #startWaitingForTimeout()}; fault modules override it to name the fault
+	 * they injected.
+	 */
+	protected String getResponseClientMustStopAfter() {
+		return "a response that must cause it to stop interacting with the server";
+	}
+
+	protected void refuseIfStartingShutdown(String path) {
+		if (startingShutdown) {
+			throw new TestFailureException(getId(), "Client has incorrectly called '" + path + "' after receiving " + getResponseClientMustStopAfter());
+		}
 	}
 
 	protected void startWaitingForTimeout() {

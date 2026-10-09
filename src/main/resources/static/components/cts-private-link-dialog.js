@@ -2,6 +2,7 @@ import { LitElement, html, nothing, css } from "lit";
 import { ref, createRef } from "lit/directives/ref.js";
 import "./cts-modal.js";
 import "./cts-button.js";
+import "./cts-link-button.js";
 import "./cts-alert.js";
 import "./cts-icon.js";
 import { flashCopyConfirmed } from "../js/cts-copy-flash.js";
@@ -14,6 +15,23 @@ const STYLE_TEXT = css`
     font-size: var(--fs-13);
     color: var(--fg);
     margin-bottom: var(--space-1);
+  }
+  /* The expiry fieldset is a pure semantic grouping (its legend names both
+     the presets and the custom input for AT); strip the UA chrome. */
+  cts-private-link-dialog .plinkExpiry {
+    margin: 0;
+    padding: 0;
+    border: 0;
+    min-width: 0;
+  }
+  cts-private-link-dialog .plinkExpiry legend {
+    padding: 0;
+  }
+  cts-private-link-dialog .plinkPresets {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    margin-bottom: var(--space-3);
   }
   cts-private-link-dialog .plinkDays {
     display: block;
@@ -59,6 +77,9 @@ const STYLE_TEXT = css`
     word-break: break-all;
   }
   cts-private-link-dialog .plinkCopy {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
     margin-top: var(--space-2);
   }
   cts-private-link-dialog .plinkStatus {
@@ -78,6 +99,12 @@ function ensureStylesInjected() {
   document.head.appendChild(style);
 }
 
+// Fixed subject for the "Send via email" mailto:. Worded to cover both
+// consumers of this dialog — log-detail shares a test log, plan-detail a test
+// plan. The body is the link alone — deliberately no test/plan context is
+// templated in; the user edits the mail in their own client before sending.
+const MAIL_SUBJECT = "OpenID Foundation Conformance Test Results";
+
 // Expiry bounds for the generated link. These are a UI convenience only:
 // the server (AssetSharing.generateSharingToken) enforces exp >= 1 with no
 // upper bound, so MAX_DAYS is not a security control. log-detail (3650) and
@@ -85,6 +112,16 @@ function ensureStylesInjected() {
 const MIN_DAYS = 1;
 const MAX_DAYS = 3650;
 const DEFAULT_DAYS = 30;
+
+// One-click expiry presets. Each just sets the days value; the number input
+// stays available for anything else. "1 month" is DEFAULT_DAYS so the dialog
+// opens with a preset already highlighted.
+const EXPIRY_PRESETS = Object.freeze([
+  { label: "1 week", days: 7 },
+  { label: "1 month", days: 30 },
+  { label: "6 months", days: 180 },
+  { label: "1 year", days: 365 },
+]);
 
 /**
  * Shared "Private link" dialog used by both log-detail and plan-detail so the
@@ -162,8 +199,67 @@ export class CtsPrivateLinkDialog extends LitElement {
     return Number.isFinite(this._days) && this._days >= MIN_DAYS && this._days <= MAX_DAYS;
   }
 
+  /**
+   * Change the expiry. Any generated (and possibly already clipboard-copied)
+   * link on screen was minted for the OLD expiry, so it is discarded together
+   * with an in-flight request — otherwise the dialog would show a pressed
+   * "1 year" preset above a link that actually expires in 30 days. Bumping
+   * `_reqToken` is what drops the in-flight result (and rejects its pending
+   * clipboard blob, see _handleGenerate).
+   * @param {number} days - The new expiry in days (may be out of range / NaN
+   *   while the user is typing; Generate stays gated on _daysValid()).
+   */
+  _setDays(days) {
+    if (Object.is(days, this._days)) return;
+    this._days = days;
+    this._reqToken += 1;
+    this._busy = false;
+    this._link = "";
+    this._message = "";
+    this._copyStatus = "";
+    this._error = "";
+  }
+
   _onDaysInput(e) {
-    this._days = Number(e.target.value);
+    this._setDays(Number(e.target.value));
+  }
+
+  /**
+   * cts-click handler for a preset button; the preset's days live in its
+   * `data-days` attribute (no per-button arrow closures in the template).
+   * Defensive guard only — every preset carries an in-range integer — but
+   * written so a missing attribute (Number("") === 0) is rejected too.
+   * @param {Event} e - The cts-click event from the preset cts-button.
+   */
+  _onPresetClick(e) {
+    const days = Number(/** @type {Element} */ (e.currentTarget).getAttribute("data-days"));
+    if (Number.isInteger(days) && days >= MIN_DAYS && days <= MAX_DAYS) this._setDays(days);
+  }
+
+  /**
+   * The presets are four independent toggle buttons (aria-pressed) rather than
+   * a radiogroup. Radios would collapse them into one Tab stop with arrow-key
+   * navigation, but they have no natural "none selected" state, and that is
+   * exactly what a custom value in the days input is: no preset applies. The
+   * pressed preset is always derived from `_days`, never stored separately.
+   * The enclosing fieldset's legend ("Valid for") names the group for AT.
+   * @returns {import("lit").TemplateResult} The preset button row.
+   */
+  _renderPresets() {
+    return html`<div class="plinkPresets" data-testid="private-link-presets">
+      ${EXPIRY_PRESETS.map((preset) => {
+        const active = this._days === preset.days;
+        return html`<cts-button
+          class="plinkPreset"
+          size="xs"
+          variant="secondary"
+          aria-pressed=${active ? "true" : "false"}
+          data-days=${preset.days}
+          label=${preset.label}
+          @cts-click=${this._onPresetClick}
+        ></cts-button>`;
+      })}
+    </div>`;
   }
 
   /**
@@ -265,6 +361,18 @@ export class CtsPrivateLinkDialog extends LitElement {
     flashCopyConfirmed(trigger);
   }
 
+  /**
+   * `mailto:` URL for the "Send via email" button, with the link as the whole
+   * body. Rendered as an anchor's href rather than assigned to
+   * `window.location`: a user who has registered a *web* mailto handler
+   * (Gmail, Outlook Web) would otherwise have this page navigated away
+   * underneath them, losing a live-updating log view.
+   * @returns {string} The mailto: URL.
+   */
+  _mailtoUrl() {
+    return `mailto:?subject=${encodeURIComponent(MAIL_SUBJECT)}&body=${encodeURIComponent(this._link)}`;
+  }
+
   _flashCopyButton() {
     this.updateComplete.then(() => {
       const btn = this.querySelector(".plinkCopyBtn");
@@ -275,17 +383,21 @@ export class CtsPrivateLinkDialog extends LitElement {
   render() {
     return html`
       <cts-modal ${ref(this._modalRef)} heading="Private link" data-testid="private-link-dialog">
-        <label class="plinkLabel">
-          Valid for (days, ${MIN_DAYS}–${MAX_DAYS})
-          <input
-            class="plinkDays"
-            type="number"
-            min="${MIN_DAYS}"
-            max="${MAX_DAYS}"
-            .value=${String(this._days)}
-            @input=${this._onDaysInput}
-          />
-        </label>
+        <fieldset class="plinkExpiry">
+          <legend class="plinkLabel">Valid for</legend>
+          ${this._renderPresets()}
+          <label class="plinkLabel">
+            Custom (days, ${MIN_DAYS}–${MAX_DAYS})
+            <input
+              class="plinkDays"
+              type="number"
+              min="${MIN_DAYS}"
+              max="${MAX_DAYS}"
+              .value=${String(this._days)}
+              @input=${this._onDaysInput}
+            />
+          </label>
+        </fieldset>
         <div class="plinkGenerate">
           <cts-button
             class="plinkGenerateBtn"
@@ -314,6 +426,15 @@ export class CtsPrivateLinkDialog extends LitElement {
                   label="Copy to clipboard"
                   @click=${this._handleCopy}
                 ></cts-button>
+                <cts-link-button
+                  class="plinkEmailBtn"
+                  href="${this._mailtoUrl()}"
+                  target="_blank"
+                  variant="secondary"
+                  size="sm"
+                  icon="mail"
+                  label="Send via email"
+                ></cts-link-button>
               </div>
               ${this._copyStatus
                 ? html`<p

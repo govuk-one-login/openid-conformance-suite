@@ -65,7 +65,10 @@
             window.__rejectConfigFormAdapterReady = reject;
         });
     </script>
-    <script type="module">
+    <!-- onerror rejects the readiness promise when the module fails to fetch
+         or parse, so the init chain fails (and reports) instead of waiting on
+         a promise that would never settle. -->
+    <script type="module" onerror="window.__rejectConfigFormAdapterReady(new Error('config-form-adapter.js failed to load'))">
         import {
             buildConfigFormSchema,
             computeHiddenFields,
@@ -174,6 +177,63 @@
         #guidedIsland:focus,
         #scheduleTestPage:focus { outline: none; }
 
+        /* Reserve room below each island's content so its sticky
+           cts-action-bar (#guidedStageActions / #launchButtons) has space to
+           stick all the way to true max scroll before releasing.
+           The bar's containing block for sticky purposes is this island
+           div, not the outer <main> — a padding-bottom on <main> gives the
+           bar no extra room, since the island itself ends flush with the
+           bar. The fallback `80px` covers the first paint before
+           cts-action-bar publishes --cts-action-bar-height. */
+        #scheduleTestPage,
+        #guidedIsland:has(> #guidedStageActions:not([hidden])) {
+            padding-bottom: calc(var(--cts-action-bar-height, 80px) + var(--space-5));
+        }
+        /* The guided bar is hidden on the choose steps (renderActionBar /
+           clearActionBar in guided-wizard.js); those steps only need normal
+           section spacing, not a bar-height blank band above the footer. */
+        #guidedIsland {
+            padding-bottom: var(--space-6);
+        }
+
+        /* The padding-bottom above only guarantees room
+           exists at the very end of the scroll range — it does nothing to
+           stop content from landing PARTIALLY BEHIND the sticky bar when
+           scrolled to mid-way through the form (e.g. "Validate
+           Configuration", the form's own submit button, is the last thing
+           inside <cts-config-form> and sits right where the sticky bar
+           covers it). scrollIntoView()/scrollIntoViewIfNeeded() and Tab-key
+           focus scrolling compute "is this visible?" from raw viewport
+           geometry — they have no idea the bottom var(--cts-action-bar-
+           height) pixels of the viewport are painted over by a fixed/sticky
+           bar, so they stop scrolling as soon as an element's box merely
+           intersects the viewport, even if it's still hidden underneath.
+           scroll-padding-bottom is the browser-native fix: every native and
+           scripted scrollIntoView within this page now reserves that much
+           clearance automatically, the same way log-detail.js's entries use
+           scroll-margin-top to clear the sticky status bar at the top. */
+        html {
+            scroll-padding-bottom: var(--cts-action-bar-height, 80px);
+        }
+
+        /* scroll-padding-bottom only controls how FAR a
+           scroll goes, not the underlying layout — on a short form, true
+           max scroll is reached before the requested clearance is actually
+           satisfied, so the bar (once it releases from sticking) still
+           settles flush against the form's last control ("Validate
+           Configuration") with zero DOM-level gap. Give the bar itself real
+           margin so there's always visible breathing room once it settles,
+           independent of scroll position or how tall any given plan's form
+           is. */
+        #launchButtons .oidf-action-bar,
+        #guidedStageActions .oidf-action-bar {
+            /* Targets cts-action-bar's inner div, not the host: the host
+               element itself has no explicit `display` and defaults to
+               `inline`, which ignores margin-top entirely — margin has to
+               land on the div that's actually block-level and sticky. */
+            margin-top: var(--space-4);
+        }
+
         /* revealPlanSelection() scrolls #selectionFlash to block:start; land
            it 16px shy of the viewport top so the selection (and the flash wash
            around it) gets breathing room. scroll-margin offsets the scroll
@@ -183,6 +243,41 @@
         .sr-only { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
 
         /* ── Guided journey (ported from prototype 4) ───────────────── */
+
+        /* Loading skeleton for the guided stage: mirrors the ecosystem
+           step's eyebrow / h1 / lede / choice-card grid so the real step
+           replaces it without a jump. Removed wholesale when
+           startGuidedJourney() renders the first step. */
+        #guidedIsland .stage-skeleton > span,
+        #guidedIsland .stage-skeleton__card {
+            display: block;
+            background: var(--bg-sunken);
+            border-radius: var(--radius-2);
+        }
+        #guidedIsland .stage-skeleton__eyebrow { width: 6rem; height: var(--fs-13); margin-bottom: var(--space-3); }
+        #guidedIsland .stage-skeleton__title { width: min(100%, 22rem); height: var(--fs-32); margin-bottom: var(--space-3); }
+        #guidedIsland .stage-skeleton__lede { width: min(100%, 34rem); height: var(--fs-16); margin-bottom: var(--space-2); }
+        #guidedIsland .stage-skeleton__lede--short { width: min(70%, 24rem); margin-bottom: var(--space-6); }
+        #guidedIsland .stage-skeleton__grid {
+            display: grid;
+            gap: var(--space-3);
+            grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr));
+        }
+        #guidedIsland .stage-skeleton__card {
+            height: 5.5rem;
+            border: 1.5px solid var(--border);
+            background: var(--bg-elev);
+            border-radius: var(--radius-3);
+        }
+        @media (prefers-reduced-motion: no-preference) {
+            #guidedIsland .stage-skeleton > span,
+            #guidedIsland .stage-skeleton__card {
+                animation: stage-skeleton-pulse 1.4s ease-in-out infinite;
+            }
+            @keyframes stage-skeleton-pulse {
+                50% { opacity: 0.55; }
+            }
+        }
 
         /* Progress rail */
         #guidedIsland .cert-progress {
@@ -214,6 +309,23 @@
         }
         #guidedIsland .cert-progress li[data-state="done"] .dot { background: var(--status-pass); }
         #guidedIsland .cert-progress li[data-state="current"] .dot { background: var(--orange-400); box-shadow: 0 0 0 3px var(--orange-100); }
+        /* Phone widths: four equal columns with the label under the dot, so
+           the rail never wraps "Create" onto a second line with a dangling
+           connector. The connectors are decorative and drop out. */
+        @media (max-width: 480px) {
+            #guidedIsland .cert-progress {
+                display: grid;
+                grid-template-columns: repeat(4, minmax(0, 1fr));
+                gap: var(--space-1);
+            }
+            #guidedIsland .cert-progress li {
+                flex-direction: column;
+                align-items: center;
+                gap: var(--space-1);
+                text-align: center;
+            }
+            #guidedIsland .cert-progress .sep { display: none; }
+        }
         #guidedIsland .cert-progress .sep {
             width: var(--space-5);
             height: 1px;
@@ -236,6 +348,18 @@
             text-transform: uppercase;
             letter-spacing: 0.04em;
             margin-right: var(--space-1);
+        }
+        /* Phone widths: the label takes the first row so every chip starts
+           at the same x below it instead of one chip beside the label and
+           the rest ragged underneath. */
+        @media (max-width: 640px) {
+            #guidedIsland .trail-label { flex-basis: 100%; margin-right: 0; }
+        }
+        /* Touch screens: the chips are backtrack buttons; give them a 40px
+           target and a wider gap so a thumb lands on one answer, not two. */
+        @media (pointer: coarse) {
+            #guidedIsland .cert-trail { gap: var(--space-3); }
+            #guidedIsland .chip { min-height: 40px; padding-block: var(--space-2); }
         }
         #guidedIsland .chip {
             display: inline-flex;
@@ -287,7 +411,7 @@
         #guidedIsland .choice-grid {
             display: grid;
             gap: var(--space-3);
-            grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+            grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr));
             border: 0;
             padding: 0;
             margin: 0;
@@ -358,52 +482,6 @@
             margin-top: var(--space-1);
             line-height: var(--lh-base);
             display: block;
-        }
-        #guidedIsland .choice .choice-badge-row { margin-top: var(--space-2); }
-
-        /* also_required bundle checklist */
-        #guidedIsland .bundle-list {
-            list-style: none;
-            margin: 0;
-            padding: 0;
-            display: grid;
-            gap: var(--space-2);
-        }
-        #guidedIsland .bundle-list li {
-            display: flex;
-            align-items: center;
-            gap: var(--space-3);
-            padding: var(--space-3) var(--space-4);
-            border: 1px solid var(--border);
-            border-radius: var(--radius-2);
-            background: var(--bg);
-            font-size: var(--fs-14);
-        }
-        #guidedIsland .bundle-list li .step-num {
-            flex: none;
-            width: var(--space-6);
-            height: var(--space-6);
-            border-radius: var(--radius-pill);
-            display: grid;
-            place-items: center;
-            font-size: var(--fs-13);
-            font-weight: var(--fw-bold);
-            background: var(--bg-muted);
-            color: var(--fg-muted);
-        }
-        #guidedIsland .bundle-list li[data-self="true"] .step-num { background: var(--orange-400); color: var(--fg-on-orange); }
-        #guidedIsland .bundle-list li[data-self="true"] { border-color: var(--orange-300); background: var(--orange-50); }
-        #guidedIsland .bundle-list li .name { font-weight: var(--fw-medium); color: var(--fg); }
-        #guidedIsland .bundle-list li .here {
-            margin-left: auto;
-            font-size: var(--fs-12);
-            color: var(--orange-600);
-            font-weight: var(--fw-bold);
-        }
-        #guidedIsland .bundle-list li .later {
-            margin-left: auto;
-            font-size: var(--fs-12);
-            color: var(--fg-soft);
         }
 
         /* Review sections */
@@ -480,7 +558,27 @@
             font-size: var(--fs-13);
             color: var(--orange-700);
         }
-        #guidedIsland table.variant-table .vt-desc { color: var(--fg-muted); font-size: var(--fs-13); line-height: var(--lh-base); }
+        #guidedIsland table.variant-table .vt-desc { color: var(--fg-muted); font-size: var(--fs-13); line-height: var(--lh-base); overflow-wrap: anywhere; }
+        /* Phone widths: the three-column table cannot fit a ~350px card, and
+           cts-card clips overflow, so the "What it means" column was cut
+           off. Stack each row as parameter / value / description; the
+           header row stays in the DOM (visually hidden) for screen readers. */
+        @media (max-width: 640px) {
+            #guidedIsland table.variant-table thead {
+                position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden;
+            }
+            #guidedIsland table.variant-table,
+            #guidedIsland table.variant-table tbody,
+            #guidedIsland table.variant-table tr,
+            #guidedIsland table.variant-table td { display: block; }
+            #guidedIsland table.variant-table td { padding: 0; border: 0; }
+            #guidedIsland table.variant-table tr { padding: var(--space-3) 0; border-bottom: 1px solid var(--border); }
+            #guidedIsland table.variant-table tr:first-child { padding-top: 0; }
+            #guidedIsland table.variant-table tr:last-child { border-bottom: 0; padding-bottom: 0; }
+            #guidedIsland table.variant-table .vt-param { white-space: normal; }
+            #guidedIsland table.variant-table .vt-value { display: inline-block; margin-top: var(--space-1); }
+            #guidedIsland table.variant-table .vt-desc { margin-top: var(--space-1); }
+        }
         #guidedIsland .review-config-hint {
             font-size: var(--fs-13);
             color: var(--fg-muted);
@@ -516,8 +614,20 @@
         #guidedIsland .escape-card .ec-title { font-weight: var(--fw-bold); display: block; }
         #guidedIsland .escape-card .ec-sub { font-size: var(--fs-13); color: var(--fg-muted); display: block; }
         #guidedIsland .escape-card .ec-chev { margin-left: auto; }
+        /* Phone widths: the whole card is the button, so the trailing
+           chevron is decorative; drop it to give the copy the room, and
+           top-align the search icon with the title. */
+        @media (max-width: 480px) {
+            #guidedIsland .escape-card { align-items: flex-start; }
+            #guidedIsland .escape-card .ec-chev { display: none; }
+        }
 
         .actions-right { margin-left: auto; display: flex; gap: var(--space-3); }
+        /* Matches cts-action-bar's phone rule: the spacer grows with the
+           buttons it wraps so they can stretch across the row. */
+        @media (max-width: 480px) {
+            .actions-right { flex: 1 1 auto; }
+        }
 
         /* Persistent render target inside #guidedStageActions. Layout-invisible
            so the buttons participate directly in the action bar's inner flex
@@ -545,8 +655,9 @@
         /* Guided→advanced prefill bridge (lives in the advanced island) */
         .bridge-prompt {
             display: flex;
+            flex-wrap: wrap;
             gap: var(--space-3);
-            align-items: center;
+            align-items: flex-start;
             border: 1.5px solid var(--orange-300);
             background: var(--orange-50);
             border-radius: var(--radius-3);
@@ -555,10 +666,21 @@
             box-sizing: border-box;
         }
         .bridge-prompt .bp-icon { color: var(--orange-600); flex: none; }
-        .bridge-prompt .bp-body { flex: 1 1 auto; min-width: 0; }
+        /* The body needs at least ~240px of line length beside the icon and
+           the two buttons; when the row can't give it that (a phone-width
+           column) the actions wrap onto their own line instead of the copy
+           collapsing into a one-word-per-line column. */
+        .bridge-prompt .bp-body { flex: 1 1 240px; min-width: 0; }
         .bridge-prompt .bp-title { font-weight: var(--fw-bold); color: var(--fg); font-size: var(--fs-14); }
         .bridge-prompt .bp-sub { font-size: var(--fs-13); color: var(--fg-muted); margin-top: 2px; }
-        .bridge-prompt .bp-actions { display: flex; gap: var(--space-2); flex: none; }
+        .bridge-prompt .bp-actions {
+            display: flex;
+            gap: var(--space-2);
+            flex: none;
+            /* Hugs the end of whichever line it lands on: beside the copy on
+               a wide row, right-aligned below it once wrapped. */
+            margin-inline-start: auto;
+        }
 
         /* GL#1897: collapsed "here's your plan" card shown in place of
            #planSearch when the plan arrived via a preset/shared-configuration
@@ -573,6 +695,15 @@
             align-items: flex-start;
         }
         .plan-selected-summary .resolved-plan-body { flex: 1 1 auto; min-width: 0; }
+        /* Phone widths: the Change button drops under the pip + title row
+           instead of squeezing the title into a ~100px column beside it. */
+        @media (max-width: 640px) {
+            .plan-selected-summary .resolved-plan { flex-wrap: wrap; }
+            .plan-selected-summary .resolved-plan-body {
+                flex-basis: calc(100% - var(--space-10) - var(--space-4));
+            }
+            .plan-selected-summary #planSelectedChangeBtn { margin-inline-start: auto; }
+        }
         .plan-selected-summary .pip {
             flex: none;
             width: var(--space-10);
@@ -632,26 +763,49 @@
              are independent state surfaces; switching only flips visibility
              (never resets either island, R8). Mode resolution + persistence
              live in /components/guided-wizard.js (booted below). -->
-        <div class="schedule-test-mode-head">
-            <p class="schedule-test-mode-head__title">Schedule a test plan</p>
-            <div class="mode-toggle" role="group" aria-label="Selection mode">
-                <button type="button" class="mode-toggle__btn" id="modeGuidedBtn" aria-pressed="false">
-                    <cts-icon name="bulb" size="16" aria-hidden="true"></cts-icon> Guided
-                </button>
-                <button type="button" class="mode-toggle__btn" id="modeAdvancedBtn" aria-pressed="false">
-                    <cts-icon name="settings" size="16" aria-hidden="true"></cts-icon> Advanced
-                </button>
+        <div class="schedule-test-column">
+            <div class="schedule-test-mode-head">
+                <p class="schedule-test-mode-head__title">Schedule a test plan</p>
+                <div class="mode-toggle" role="group" aria-label="Selection mode">
+                    <button type="button" class="mode-toggle__btn" id="modeGuidedBtn" aria-pressed="false">
+                        <cts-icon name="bulb" size="16" aria-hidden="true"></cts-icon> Guided
+                    </button>
+                    <button type="button" class="mode-toggle__btn" id="modeAdvancedBtn" aria-pressed="false">
+                        <cts-icon name="settings" size="16" aria-hidden="true"></cts-icon> Advanced
+                    </button>
+                </div>
             </div>
         </div>
 
         <!-- ══ GUIDED ISLAND — the guided certification journey ════════ -->
         <div id="guidedIsland" tabindex="-1" hidden>
+          <div class="schedule-test-column">
             <ol class="cert-progress" id="guidedProgress" aria-label="Guided setup progress"></ol>
             <nav class="cert-trail" id="guidedTrail" aria-label="Your answers"></nav>
-            <section class="guided-stage" id="guidedStage" tabindex="-1">
-                <h1 tabindex="-1">Guided setup</h1>
+            <!-- The stage is empty until startGuidedJourney() renders the first
+                 step, which waits on /api/plan/available. Until then it shows a
+                 skeleton in the shape of that step (eyebrow, heading, lede,
+                 choice cards) so the island neither flashes a placeholder
+                 heading nor jumps when the real content lands. aria-busy hides
+                 the placeholder boxes from assistive tech; the sr-only text is
+                 the only thing announced. -->
+            <section class="guided-stage" id="guidedStage" tabindex="-1" aria-busy="true">
+                <div class="stage-skeleton" aria-hidden="true">
+                    <span class="stage-skeleton__eyebrow"></span>
+                    <span class="stage-skeleton__title"></span>
+                    <span class="stage-skeleton__lede"></span>
+                    <span class="stage-skeleton__lede stage-skeleton__lede--short"></span>
+                    <div class="stage-skeleton__grid">
+                        <span class="stage-skeleton__card"></span>
+                        <span class="stage-skeleton__card"></span>
+                        <span class="stage-skeleton__card"></span>
+                        <span class="stage-skeleton__card"></span>
+                    </div>
+                </div>
+                <p class="sr-only">Loading guided setup…</p>
             </section>
             <div aria-live="polite" class="sr-only" id="guidedLiveRegion"></div>
+          </div>
             <!-- Per-step sticky actions (Back / Continue / Create). Lives
                  inside the island so hiding the island hides the bar; the
                  journey controller fills + toggles it per phase. It renders
@@ -663,6 +817,7 @@
 
         <!-- ══ ADVANCED ISLAND — the classic schedule-test surface ═════ -->
         <div id="scheduleTestPage" tabindex="-1">
+          <div class="schedule-test-column">
 
             <div class="schedule-test-header">
                 <p class="schedule-test-instructions">Please see <a href="https://openid.net/certification/instructions/">OpenID Foundation Certification Instructions</a>.</p>
@@ -733,6 +888,7 @@
                 <div id="jwksGeneratorRow" class="oidf-jwks-generator-row" hidden></div>
                 <cts-config-form id="ctsConfigForm"></cts-config-form>
             </div>
+          </div>
 
             <cts-action-bar id="launchButtons" align-to="schedule-test-page" aria-label="Test plan actions">
                 <cts-button id="createPlanBtn" size="lg" variant="primary" icon="flag" label="Create Test Plan" disabled></cts-button>
@@ -989,27 +1145,64 @@
                 if (planSearch) {
                     planSearch.loading = false;
                 }
+                // The guided stage keeps its loading skeleton until the
+                // journey's first render clears aria-busy. If the chain
+                // failed before startJourney ran, swap the skeleton for an
+                // error so guided mode does not claim progress forever.
+                var guidedStage = document.getElementById('guidedStage');
+                if (guidedStage && guidedStage.getAttribute('aria-busy') === 'true') {
+                    guidedStage.removeAttribute('aria-busy');
+                    var loadFailed = document.createElement('cts-alert');
+                    loadFailed.setAttribute('variant', 'danger');
+                    loadFailed.textContent = 'Unable to load the guided setup — please reload the page.';
+                    guidedStage.replaceChildren(loadFailed);
+                }
             });
         });
 
-        // Handle the ?configJson= URL param. Runs AFTER applyConfigPreset
-        // so any ?test_plan= has already selected the plan and bound the
-        // schema; configJson can apply directly. If no plan is selected
-        // yet (standalone ?configJson= URL), defer the apply until the
-        // user picks a plan — a one-shot cts-plan-selected listener
-        // bumps isSystemSelectingPlan around the apply so the regular
-        // listener does not wipe the just-applied config.
-        function applyConfigJsonParam() {
+        // The share-link config codec (/js/config-url-codec.js) is an ES
+        // module; this inline script cannot `import` it, so load it lazily
+        // via dynamic import() and cache the promise. Resolves to null if the
+        // module fails to load — callers then fall back to the legacy
+        // uncompressed ?configJson= handling so sharing keeps working.
+        let configUrlCodecPromise = null;
+        function getConfigUrlCodec() {
+            if (!configUrlCodecPromise) {
+                configUrlCodecPromise = import("/js/config-url-codec.js").catch(function (e) {
+                    console.warn('[schedule-test] config-url-codec module failed to load; using uncompressed configJson', e);
+                    return null;
+                });
+            }
+            return configUrlCodecPromise;
+        }
+
+        // Handle the ?configJsonZ= (compressed) / ?configJson= (legacy) URL
+        // params. Runs AFTER applyConfigPreset so any ?test_plan= has
+        // already selected the plan and bound the schema; the config can
+        // apply directly. If no plan is selected yet (standalone config
+        // URL), defer the apply until the user picks a plan — a one-shot
+        // cts-plan-selected listener bumps isSystemSelectingPlan around the
+        // apply so the regular listener does not wipe the just-applied
+        // config.
+        async function applyConfigJsonParam() {
             const searchParams = new URLSearchParams(window.location.search);
-            const configJsonParam = searchParams.get("configJson");
-            if (!configJsonParam) return;
+            if (!searchParams.get("configJsonZ") && !searchParams.get("configJson")) return;
             let parsed;
             try {
-                parsed = JSON.parse(configJsonParam);
+                const codec = await getConfigUrlCodec();
+                if (codec) {
+                    parsed = await codec.readConfigFromUrlParams(searchParams);
+                } else if (searchParams.get("configJson")) {
+                    parsed = JSON.parse(searchParams.get("configJson"));
+                } else {
+                    console.warn('[schedule-test] cannot decode compressed configJsonZ URL param without the codec module');
+                    return;
+                }
             } catch (e) {
-                console.warn('[schedule-test] invalid configJson URL param', e);
+                console.warn('[schedule-test] invalid configJson/configJsonZ URL param', e);
                 return;
             }
+            if (!parsed) return;
             const selectedPlanName = getSelectedPlanName();
             if (selectedPlanName && selectedPlanName !== 'select') {
                 applyConfigToForm(parsed);
@@ -1675,7 +1868,14 @@
             return paramObject;
         }
 
-        function createTestPlanParameterUrl() {
+        // Builds the "Share Test Plan Configuration" link. The config rides in
+        // the query string — compressed as ?configJsonZ= (base64url/deflate)
+        // when the browser and codec module allow it, else as the legacy
+        // ?configJson=. Compression roughly halves the link for key/cert
+        // heavy configs, which matters because the nginx proxy forwards the
+        // full URL a second time (X-Forwarded-Uri) and Tomcat charges both
+        // copies against server.max-http-request-header-size.
+        async function createTestPlanParameterUrl() {
             let pageUrl = window.location.origin + window.location.pathname;
             let testPlan = getSelectedPlanName();
             let url = pageUrl + "?test_plan=" + testPlan;
@@ -1685,8 +1885,11 @@
                 url += "&" + new URLSearchParams(dataVariantParameters).toString();
             }
             if (currentConfig && Object.keys(currentConfig).length > 0) {
-                let normalizedJsonConfig = JSON.stringify(currentConfig);
-                url += "&configJson=" + encodeURIComponent(normalizedJsonConfig);
+                const codec = await getConfigUrlCodec();
+                const param = codec
+                    ? await codec.buildConfigUrlParam(currentConfig)
+                    : { name: "configJson", value: JSON.stringify(currentConfig) };
+                url += "&" + param.name + "=" + encodeURIComponent(param.value);
             }
             return url;
         }
@@ -1720,45 +1923,43 @@
         }
 
         // Normalize a create failure into {code, message}. Never rejects.
-        // Preserves the legacy error-shape handling: plain-text bodies, the
-        // RunTimeException JSON {message} the app throws on bad variant
-        // selections (500), bare JSON-string bodies, and network errors.
+        // POST /api/plan error bodies are one of:
+        //  - {"error": "..."} from the handler's own validation (400/404)
+        //  - {"error": "<reason phrase>", "message": "...", ...} from Spring's
+        //    error page (400/500) or the API authentication entry point (401)
+        //  - empty (403 for private-link users)
+        //  - an HTML error page from a proxy in front of the app (502/504)
+        // so a string "message" wins over "error", then a non-HTML raw body,
+        // then the status line.
         function normalizeCreateError(error) {
             if (!(error instanceof Response)) {
                 // Network error automatically detected by fetch.
                 return Promise.resolve({ code: "", message: String(error) });
             }
-            var message = error.statusText;
-            var responseClone = error.clone();
+            const code = error.status.toString();
             return error.text()
-                .then(textError => {
-                    if (message === "") {
-                        message = textError;
+                .catch(() => "")
+                .then((text) => {
+                    let body = null;
+                    try {
+                        body = JSON.parse(text);
+                    } catch (e) {
+                        // not JSON; fall back to the raw text below
                     }
-                    if (error.status == 500) {
-                        try {
-                            const errorObj = JSON.parse(textError);
-                            // We have code that throws RunTimeException for bad variant selections etc;
-                            if (errorObj.message) {
-                                message = errorObj.message;
-                            }
-                        } catch (e) {
-                            // just use the message we already have
-                            console.log(e);
+                    let message = "";
+                    if (typeof body === "string") {
+                        message = body;
+                    } else if (body && typeof body === "object") {
+                        if (typeof body.message === "string" && body.message !== "") {
+                            message = body.message;
+                        } else if (typeof body.error === "string") {
+                            message = body.error;
                         }
                     }
-                    return { code: error.status.toString(), message: message };
-                })
-                .catch(() => {
-                    // JSON error thrown by the app
-                    return responseClone.json()
-                        .then(jsonError => {
-                            if (typeof (jsonError) === 'string' && jsonError.length != 0) {
-                                message = jsonError;
-                            }
-                            return { code: error.status.toString(), message: message };
-                        })
-                        .catch(() => ({ code: error.status.toString(), message: error.statusText }));
+                    if (!message && !/^\s*</.test(text)) {
+                        message = text;
+                    }
+                    return { code: code, message: message || error.statusText || "HTTP " + code };
                 });
         }
 
@@ -1833,14 +2034,26 @@
                 .catch((error) => {
                     FAPI_UI.hideBusy();
                     normalizeCreateError(error).then(({ code, message }) => {
-                        FAPI_UI.showError({ code: code, error: message });
+                        if (code === "401") {
+                            // showError only adds the session-refresh hint for this error.
+                            FAPI_UI.showError({
+                                code: code,
+                                error: "Unauthorized",
+                                message: message === "Unauthorized" ? "" : message,
+                            });
+                        } else {
+                            FAPI_UI.showError({ code: code, error: message });
+                        }
                     });
                 });
             };
 
             let copyPlanUrlBtn = document.getElementById('copyPlanUrlBtn');
             copyPlanUrlBtn.onclick = async function(evt)  {
-                let url = createTestPlanParameterUrl();
+                // The await below (a few ms of deflate) stays well inside the
+                // browser's transient user-activation window, so the
+                // clipboard write is still treated as user-initiated.
+                let url = await createTestPlanParameterUrl();
                 try {
                     await navigator.clipboard.writeText(url);
                 } catch (err) {
@@ -1863,7 +2076,7 @@
             let copyAgainBtn = document.getElementById('copyPlanUrlAgainBtn');
             if (copyAgainBtn) {
                 copyAgainBtn.addEventListener('click', async function() {
-                    let url = createTestPlanParameterUrl();
+                    let url = await createTestPlanParameterUrl();
                     try {
                         await navigator.clipboard.writeText(url);
                     } catch (err) {
@@ -2062,7 +2275,17 @@
                     selectElement.value = 'select';
                 }
 
-                // Also update visibility of the entire variant selector if ALL options are hidden
+                // Also update visibility of the entire variant selector if ALL options are hidden.
+                //
+                // When exactly one option survives the exclusions the value is forced by the other
+                // variants already selected (e.g. grant_management under the Chile profile). The row
+                // stays visible and is selected for the user, but is disabled: the manual form has no
+                // review step, so hiding it would leave the tester with no way to see a value that is
+                // part of the test they are about to run.
+                //
+                // Only when values were actually hidden, though: a parameter that simply declares a
+                // single value was never narrowed by anything, so it is left for the user (or the
+                // guided-journey bridge) to pick rather than being marked as forced.
                 var visibleOptions = Array.from(options).filter(function(opt) {
                     return opt.value !== 'select' && opt.style.display !== 'none';
                 });
@@ -2071,6 +2294,8 @@
                 if (variantRow) {
                     if (visibleOptions.length === 0) {
                         variantRow.style.display = 'none';
+                        selectElement.disabled = false;
+                        clearForcedVariantMarking(selectElement, variantRow);
                         // Auto-select the first (hidden) option so validation passes
                         var firstRealOption = Array.from(options).find(function(opt) {
                             return opt.value !== 'select';
@@ -2078,11 +2303,65 @@
                         if (firstRealOption) {
                             selectElement.value = firstRealOption.value;
                         }
+                    } else if (visibleOptions.length === 1 && valuesToHide.size > 0) {
+                        variantRow.style.display = '';
+                        selectElement.value = visibleOptions[0].value;
+                        markVariantAsForced(selectElement, variantRow);
                     } else {
                         variantRow.style.display = '';
+                        selectElement.disabled = false;
+                        clearForcedVariantMarking(selectElement, variantRow);
                     }
                 }
             });
+        }
+
+        // A variant that the other selections have narrowed to a single applicable value is not the
+        // user's to change, but it must stay reachable: a native `disabled` <select> is removed from
+        // the tab order and its `title` tooltip is not reliably announced, so a keyboard or screen
+        // reader user could not get at a value that is part of the test they are about to run. The
+        // control is therefore left enabled and marked `aria-disabled`, with the value held in place
+        // by the change guard below and the reason given in a visible hint rather than a tooltip.
+        // The disabled <option>s still block the other values in the native picker; the guard covers
+        // the browsers that let a `display: none` option be reached with the keyboard.
+        function markVariantAsForced(selectElement, variantRow) {
+            var forcedValue = selectElement.value;
+            selectElement.disabled = false;
+            selectElement.setAttribute('aria-disabled', 'true');
+            selectElement.dataset.forcedValue = forcedValue;
+            selectElement.removeAttribute('title');
+
+            var hintId = selectElement.id + '_forced_hint';
+            var hint = document.getElementById(hintId);
+            if (!hint) {
+                hint = document.createElement('p');
+                hint.id = hintId;
+                hint.className = 'variant-forced-hint';
+                variantRow.appendChild(hint);
+            }
+            hint.textContent = 'This value is determined by the other options you have selected.';
+            selectElement.setAttribute('aria-describedby', hintId);
+
+            if (!selectElement.dataset.forcedGuardAttached) {
+                selectElement.dataset.forcedGuardAttached = 'true';
+                selectElement.addEventListener('change', function() {
+                    if (selectElement.getAttribute('aria-disabled') === 'true' &&
+                        selectElement.value !== selectElement.dataset.forcedValue) {
+                        selectElement.value = selectElement.dataset.forcedValue;
+                    }
+                });
+            }
+        }
+
+        function clearForcedVariantMarking(selectElement, variantRow) {
+            selectElement.removeAttribute('aria-disabled');
+            selectElement.removeAttribute('aria-describedby');
+            selectElement.removeAttribute('title');
+            delete selectElement.dataset.forcedValue;
+            var hint = document.getElementById(selectElement.id + '_forced_hint');
+            if (hint) {
+                hint.remove();
+            }
         }
 
         function updateConfigFieldVisibility() {
@@ -2215,26 +2494,8 @@
 
             if (map[itemSelected] && map[itemSelected].variants && Object.keys(map[itemSelected].variants).length > 0) {
 
-                // sort order for variant parameter names, smaller values will be rendered on 'top' of the list
-                // same values will be FIFO
-                const variantSortOrder = {
-                    security_profile : 0,
-                    server_metadata : 1,
-                    client_registration : 2,
-                    response_type : 3,
-                    fapi_profile: 4
-                }
-                function sortVariantKeyPair(variantKeyPair) {
-                    if(undefined != variantSortOrder[variantKeyPair[0]]) {
-                        return variantSortOrder[variantKeyPair[0]];
-                    }
-                    // default order
-                    return 10;
-                }
-
-                // update the variant display
-                var sortedVariants = _.fromPairs(_.sortBy(_.toPairs(map[itemSelected].variants), sortVariantKeyPair));
-                _.each(sortedVariants, function(values, parameter) {
+                // update the variant display; the API emits variants pre-sorted by sortOrder
+                _.each(map[itemSelected].variants, function(values, parameter) {
 
                     var id = 'vp_' + parameter;
                     var description = (values.variantInfo.description || '')

@@ -6,6 +6,7 @@ import jakarta.servlet.http.HttpServletResponse;
 import jakarta.servlet.http.HttpSession;
 import net.openid.conformance.condition.Condition;
 import net.openid.conformance.condition.Condition.ConditionResult;
+import net.openid.conformance.condition.as.EnsureServerConfigurationHasRequiredOidcMetadata;
 import net.openid.conformance.condition.as.AbstractBrazilAddACRClaimToIdTokenClaims;
 import net.openid.conformance.condition.as.AddACRClaimToIdTokenClaims;
 import net.openid.conformance.condition.as.AddAtHashToIdTokenClaims;
@@ -13,13 +14,16 @@ import net.openid.conformance.condition.as.AddCHashToIdTokenClaims;
 import net.openid.conformance.condition.as.AddClaimsParameterSupportedTrueToServerConfiguration;
 import net.openid.conformance.condition.as.AddCodeChallengeMethodToServerConfiguration;
 import net.openid.conformance.condition.as.AddCodeToAuthorizationEndpointResponseParams;
+import net.openid.conformance.condition.as.AddConfiguredScopesToServerConfiguration;
 import net.openid.conformance.condition.as.AddIdTokenSigningAlgsToServerConfiguration;
 import net.openid.conformance.condition.as.AddIdTokenToAuthorizationEndpointResponseParams;
 import net.openid.conformance.condition.as.AddJwksUriToServerConfiguration;
 import net.openid.conformance.condition.as.AddSHashToIdTokenClaims;
+import net.openid.conformance.condition.as.AddScopesSupportedOpenIdToServerConfiguration;
 import net.openid.conformance.condition.as.AddSubjectTypesSupportedToServerConfiguration;
 import net.openid.conformance.condition.as.AddTLSClientAuthToServerConfiguration;
 import net.openid.conformance.condition.as.AddTlsCertificateBoundAccessTokensTrueSupportedToServerConfiguration;
+import net.openid.conformance.condition.as.AddUnusableKeysToServerPublicJwks;
 import net.openid.conformance.condition.as.CalculateAtHash;
 import net.openid.conformance.condition.as.CalculateCHash;
 import net.openid.conformance.condition.as.CalculateSHash;
@@ -336,12 +340,17 @@ public abstract class AbstractFAPI1AdvancedFinalClientTest extends AbstractTestM
 
 		if (fapiClientType == FAPIClientType.OIDC) {
 			call(condition(AddSubjectTypesSupportedToServerConfiguration.class).requirement("OIDCD-3"));
+			// the Brazil profile replaces this below with the scopes that profile defines
+			call(condition(AddScopesSupportedOpenIdToServerConfiguration.class).requirement("OIDCD-3"));
 		}
 
 		//this must come before configureResponseModeSteps due to JARM signing_algorithm dependency
 		callAndStopOnFailure(LoadServerJWKs.class);
 		callAndStopOnFailure(SetRsaAltServerJwks.class);
 		call(new ValidateJwksSequence("server_jwks", null, "server signing keys", "RFC7517-1.1").allowingPrivateKeys());
+		// published in all RP tests so the check does not depend on when the client last fetched/cached
+		// the JWKS; must stay after SetRsaAltServerJwks, which rebuilds server_public_jwks
+		callAndStopOnFailure(AddUnusableKeysToServerPublicJwks.class, "RFC7517-5");
 
 		if(isBrazil()) {
 			callAndStopOnFailure(SetServerSigningAlgToPS256.class, "BrazilOB-6.1-1");
@@ -412,7 +421,14 @@ public abstract class AbstractFAPI1AdvancedFinalClientTest extends AbstractTestM
 			exposeMtlsPath("par_endpoint", "par");
 		}
 
+		adjustServerConfigurationForMtlsEndpointAliasesVariant();
+
+		call(condition(AddConfiguredScopesToServerConfiguration.class).requirement("OIDCD-3"));
+
 		callAndStopOnFailure(CheckServerConfiguration.class);
+		if (fapiClientType == FAPIClientType.OIDC) {
+			callAndStopOnFailure(EnsureServerConfigurationHasRequiredOidcMetadata.class, "OIDCD-3");
+		}
 
 		callAndStopOnFailure(FAPIEnsureMinimumServerKeyLength.class, "FAPI1-BASE-5.2.2-5", "FAPI1-BASE-5.2.2-6");
 
@@ -423,6 +439,15 @@ public abstract class AbstractFAPI1AdvancedFinalClientTest extends AbstractTestM
 		onConfigurationCompleted();
 		setStatus(Status.CONFIGURED);
 		fireSetupDone();
+	}
+
+	/**
+	 * Hook for the "no mtls_endpoint_aliases" test flavor (issue #1048). Default: no-op - the
+	 * default happy path always advertises mtls_endpoint_aliases per RFC8705 section 5, and
+	 * correct alias usage is enforced by the clientAuthType/isBrazil()/isKSA()-driven checks in
+	 * handleClientRequestForPath/handleHttpMtls.
+	 */
+	protected void adjustServerConfigurationForMtlsEndpointAliasesVariant() {
 	}
 
 	/**
@@ -543,24 +568,32 @@ public abstract class AbstractFAPI1AdvancedFinalClientTest extends AbstractTestM
 			if(startingShutdown){
 				throw new TestFailureException(getId(), "Client has incorrectly called '" + path + "' after receiving a response that must cause it to stop interacting with the server");
 			}
-			if(isBrazil() || isKSA()) {
-				throw new TestFailureException(getId(), "Token endpoint must be called over an mTLS secured connection " +
-					"using the token_endpoint found in mtls_endpoint_aliases.");
-			} else {
-				return tokenEndpoint(requestId);
-			}
+			// The token endpoint always requires a client certificate to bind the issued access
+			// token to (see checkMtlsCertificate() in tokenEndpoint()), regardless of client
+			// authentication type or profile, so it must always be called over mTLS.
+			throw new TestFailureException(getId(), "Token endpoint must be called over an mTLS secured connection " +
+				"using the token_endpoint found in mtls_endpoint_aliases.");
 		} else if (path.equals("jwks")) {
 			return jwksEndpoint();
 		} else if (path.equals("userinfo")) {
 			if(startingShutdown){
 				throw new TestFailureException(getId(), "Client has incorrectly called '" + path + "' after receiving a response that must cause it to stop interacting with the server");
 			}
-			if(isKSA()) {
-				throw new TestFailureException(getId(), "User info endpoint must be called over an mTLS secured connection " +
-						"using the userinfo_endpoint found in mtls_endpoint_aliases.");
-			} else {
-				return userinfoEndpoint(requestId);
+			// The access token presented here is always mTLS certificate-bound (see the
+			// unconditional checkMtlsCertificate() call in tokenEndpoint()), so per RFC8705
+			// section 3 it must always be presented with the matching client certificate,
+			// regardless of client authentication type or profile.
+			throw new TestFailureException(getId(), "User info endpoint must be called over an mTLS secured connection " +
+					"using the userinfo_endpoint found in mtls_endpoint_aliases.");
+		} else if (path.equals(ACCOUNTS_PATH) || path.equals(FAPIBrazilRsPathConstants.BRAZIL_ACCOUNTS_PATH)) {
+			if(startingShutdown){
+				throw new TestFailureException(getId(), "Client has incorrectly called '" + path + "' after receiving a response that must cause it to stop interacting with the server");
 			}
+			// The accounts endpoint is always mTLS-protected, like the token/userinfo endpoints
+			// above - see the unconditional checkMtlsCertificate() call in accountsEndpoint().
+			// (There is no non-mTLS accounts_endpoint published anywhere for the client to fall
+			// back to - see exposeMtlsPath("accounts_endpoint", ...) in configure().)
+			throw new TestFailureException(getId(), "The accounts endpoint must be called over an mTLS secured connection.");
 		} else if (path.equals(".well-known/openid-configuration")) {
 			return discoveryEndpoint();
 		} else if (path.equals("par") && authRequestMethod == FAPIAuthRequestMethod.PUSHED) {
@@ -609,6 +642,8 @@ public abstract class AbstractFAPI1AdvancedFinalClientTest extends AbstractTestM
 
 		if (path.equals("token")) {
 			return tokenEndpoint(requestId);
+		} else if (path.equals("userinfo")) {
+			return userinfoEndpoint(requestId);
 		} else if (path.equals(ACCOUNTS_PATH) || path.equals(FAPIBrazilRsPathConstants.BRAZIL_ACCOUNTS_PATH)) {
 			return accountsEndpoint(requestId);
 		} else if (path.equals("par") && authRequestMethod == FAPIAuthRequestMethod.PUSHED) {
@@ -757,9 +792,11 @@ public abstract class AbstractFAPI1AdvancedFinalClientTest extends AbstractTestM
 		ResponseEntity<Object> responseEntity = null;
 		if(isPayments) {
 			callAndContinueOnFailure(FAPIBrazilGenerateGetPaymentConsentResponse.class, Condition.ConditionResult.FAILURE, "BrazilOB-6.1-3");
+			env.mapKey("consent_response", "get_consent_response");
 			callAndContinueOnFailure(FAPIBrazilSignPaymentConsentResponse.class, Condition.ConditionResult.FAILURE, "BrazilOB-6.1-2");
+			env.unmapKey("consent_response");
 			String signedConsentResponse = env.getString("signed_consent_response");
-			JsonObject headerJson = env.getObject("consent_response_headers");
+			JsonObject headerJson = env.getObject("get_consent_response_headers");
 
 			HttpHeaders headers = headersFromJson(headerJson);
 			headers.setContentType(DATAUTILS_MEDIATYPE_APPLICATION_JWT);
@@ -902,8 +939,13 @@ public abstract class AbstractFAPI1AdvancedFinalClientTest extends AbstractTestM
 
 		setStatus(Status.RUNNING);
 
-		call(exec().startBlock("Userinfo endpoint")
-			.mapKey("incoming_request", requestId));
+		call(exec().startBlock("Userinfo endpoint"));
+
+		call(exec().mapKey("token_endpoint_request", requestId));
+		checkMtlsCertificate();
+		call(exec().unmapKey("token_endpoint_request"));
+
+		call(exec().mapKey("incoming_request", requestId));
 
 		callAndStopOnFailure(EnsureBearerAccessTokenNotInParams.class, "FAPI1-BASE-6.2.2-1");
 		callAndStopOnFailure(ExtractBearerAccessTokenFromHeader.class, "FAPI1-BASE-6.2.2-1");

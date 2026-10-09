@@ -7,6 +7,7 @@ import net.openid.conformance.condition.as.AddSubjectTypesSupportedToServerConfi
 import net.openid.conformance.condition.as.ExtractServerSigningAlg;
 import net.openid.conformance.condition.as.FAPI2AddTokenEndpointAuthSigningAlgValuesSupportedToServer;
 import net.openid.conformance.condition.as.GenerateAccessTokenExpiration;
+import net.openid.conformance.condition.as.par.CreatePAREndpointResponse;
 import net.openid.conformance.condition.rs.ExtractFapiInteractionIdHeader;
 import net.openid.conformance.sequence.AbstractConditionSequence;
 import net.openid.conformance.sequence.ConditionSequence;
@@ -212,8 +213,10 @@ public class FAPI2ClientProfileBehavior {
 	 *       function), letting the test module drive execution. VCI uses this so its
 	 *       behavior never calls {@code module.do*}.</li>
 	 * </ul>
-	 * {@code AbstractFAPI2SPFinalClientTest.handleHttp} consults the declarative form
-	 * first; if it returns {@code null}, it falls back to this imperative form.
+	 * {@code AbstractFAPI2SPFinalClientTest.handleClientRequestForPath} consults the
+	 * declarative form first; if it returns {@code null}, it falls back to this imperative
+	 * form. The driver maps {@code incoming_request} itself; {@code requestId} is provided
+	 * only so an implementation can set up additional env aliases of the raw request.
 	 */
 	public Object handleProfileSpecificPath(String requestId, String path) {
 		throw new IllegalStateException("Profile did not claim path: " + path);
@@ -232,12 +235,17 @@ public class FAPI2ClientProfileBehavior {
 
 	/**
 	 * Bundle of "what condition sequence to run for this path" and "how to build the
-	 * HTTP response from env state once it's done". The {@code responseBuilder}'s
-	 * argument is the {@code AbstractFAPI2SPFinalClientTest} so the builder has access
-	 * to the env, the test module's helpers (e.g. {@code scheduleDelayedFinishForAdditionalRequests}),
-	 * and any side effects it needs to perform after the sequence finishes.
+	 * HTTP response once it's done". The test module drives it via
+	 * {@code AbstractFAPI2SPFinalClientTest.runPathDispatch}: it opens a log block named
+	 * {@code blockName}, maps {@code incoming_request} to the raw request, runs
+	 * {@code sequence} (checks and validation only — no block or mapping bookkeeping),
+	 * then invokes {@code responseBuilder} while the mapping is still live, so the
+	 * builder may read both the raw request and any env state the sequence's conditions
+	 * produced. The builder's argument is the test module, giving access to the env and
+	 * module helpers (e.g. {@code scheduleDelayedFinishForAdditionalRequests}).
 	 */
 	public record PathDispatch(
+		String blockName,
 		ConditionSequence sequence,
 		Function<AbstractFAPI2SPFinalClientTest, Object> responseBuilder
 	) {
@@ -292,11 +300,6 @@ public class FAPI2ClientProfileBehavior {
 	}
 
 	// --- PAR endpoint hooks ---
-
-	/** Additional checks on the PAR request (ConnectID checks for unexpected params). */
-	public ConditionSequence additionalParRequestChecks() {
-		return null;
-	}
 
 	/** Validate FAPI interaction id on the PAR request (ConnectID only). */
 	public ConditionSequence validateParRequestInteractionId() {
@@ -405,6 +408,23 @@ public class FAPI2ClientProfileBehavior {
 	}
 
 	/**
+	 * The condition that checks for unexpected members of the authorization request's
+	 * claims parameter. CDR overrides with a variant that also accepts the CDR-defined
+	 * sharing_duration and cdr_arrangement_id members.
+	 */
+	public Class<? extends Condition> getCheckForUnexpectedClaimsInClaimsParameterCondition() {
+		return net.openid.conformance.condition.as.CheckForUnexpectedClaimsInClaimsParameter.class;
+	}
+
+	/**
+	 * The condition that generates the PAR endpoint response. CDR overrides with a
+	 * variant using a request_uri lifetime within the CDR-permitted 10-90 seconds.
+	 */
+	public Class<? extends Condition> getCreatePAREndpointResponseCondition() {
+		return CreatePAREndpointResponse.class;
+	}
+
+	/**
 	 * Profile-specific id_token claim customization that runs <em>immediately after</em>
 	 * {@code GenerateIdTokenClaims} and before c_hash / s_hash / at_hash are added.
 	 * Brazil overrides to add CPF/CPNJ claims here.
@@ -438,6 +458,22 @@ public class FAPI2ClientProfileBehavior {
 	 */
 	public ConditionSequence customizeUserInfoResponse() {
 		return null;
+	}
+
+	/**
+	 * Profile-specific customization of the token endpoint response, run after
+	 * {@code CreateTokenEndpointResponse} (CDR adds cdr_arrangement_id).
+	 */
+	public ConditionSequence customizeTokenEndpointResponse() {
+		return null;
+	}
+
+	/**
+	 * Whether the emulated authorization server rotates refresh tokens on refresh
+	 * grants. CDR overrides to {@code false} (rotation is not permitted).
+	 */
+	public boolean shouldRotateRefreshTokens() {
+		return true;
 	}
 
 	// --- Accounts endpoint hooks ---
