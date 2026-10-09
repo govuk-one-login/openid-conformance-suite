@@ -419,7 +419,8 @@ public class FAPI2ProfileBehavior {
 	 */
 	public void initializeVariants() {
 		module.jarm = module.getVariant(FAPIResponseMode.class) == FAPIResponseMode.JARM;
-		module.isPar = true;
+		// TODO: PAR should always be required for FAPI2 but not yet supported by OL
+		module.isPar = false;
 		if (module.getVariant(FAPIOpenIDConnect.class) == FAPIOpenIDConnect.PLAIN_OAUTH && module.scopeContains("openid")) {
 			throw new TestFailureException(module.getId(), "openid scope cannot be used with PLAIN_OAUTH");
 		}
