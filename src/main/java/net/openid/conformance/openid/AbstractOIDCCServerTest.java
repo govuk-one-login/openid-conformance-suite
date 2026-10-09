@@ -4,6 +4,9 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonPrimitive;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import jakarta.servlet.http.HttpSession;
 import net.openid.conformance.condition.Condition;
 import net.openid.conformance.condition.Condition.ConditionResult;
 import net.openid.conformance.condition.client.AddBasicAuthClientSecretToRequest;
@@ -53,6 +56,7 @@ import net.openid.conformance.condition.client.ExtractMTLSCertificatesFromConfig
 import net.openid.conformance.condition.client.ExtractTLSTestValuesFromServerConfiguration;
 import net.openid.conformance.condition.client.FetchServerKeys;
 import net.openid.conformance.condition.client.GenerateJWKsFromClientSecret;
+import net.openid.conformance.condition.client.GenerateRS256ClientJWKsWithKeyID;
 import net.openid.conformance.condition.client.GetDynamicServerConfiguration;
 import net.openid.conformance.condition.client.GetStaticClientConfiguration;
 import net.openid.conformance.condition.client.GetStaticServerConfiguration;
@@ -90,6 +94,7 @@ import net.openid.conformance.sequence.client.OIDCCCreateDynamicClientRegistrati
 import net.openid.conformance.sequence.client.PerformStandardIdTokenChecks;
 import net.openid.conformance.sequence.client.SupportMTLSEndpointAliases;
 import net.openid.conformance.testmodule.AbstractRedirectServerTestModule;
+import net.openid.conformance.testmodule.TestFailureException;
 import net.openid.conformance.variant.ClientAuthType;
 import net.openid.conformance.variant.ClientRegistration;
 import net.openid.conformance.variant.ResponseMode;
@@ -100,6 +105,8 @@ import net.openid.conformance.variant.VariantHidesConfigurationFields;
 import net.openid.conformance.variant.VariantNotApplicable;
 import net.openid.conformance.variant.VariantParameters;
 import net.openid.conformance.variant.VariantSetup;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 
 import java.util.function.Supplier;
 
@@ -250,18 +257,16 @@ public abstract class AbstractOIDCCServerTest extends AbstractRedirectServerTest
 		}
 	}
 
-	public static class ConfigureStaticClientForPrivateKeyJwt extends AbstractConditionSequence {
-		@Override
-		public void evaluate() {
-			callAndStopOnFailure(ValidateClientJWKsPrivatePart.class, "RFC7517-1.1");
-			callAndStopOnFailure(ExtractJWKsFromStaticClientConfiguration.class);
-			callAndContinueOnFailure(CheckDistinctKeyIdValueInClientJWKs.class, Condition.ConditionResult.FAILURE, "RFC7517-4.5");
-		}
-	}
-
 	public static class ConfigureStaticClient extends AbstractConditionSequence {
 		@Override
 		public void evaluate() {
+			// Generate a fresh client JWKS if one is not provided statically
+			// We could skip this if we're not using private key jwt, signed assertions or encrypted id tokens
+			call(condition(GenerateRS256ClientJWKsWithKeyID.class)
+				.skipIfElementPresent("client", "jwks")
+				.onSkip(Condition.ConditionResult.INFO)
+				.onFail(Condition.ConditionResult.FAILURE));
+
 			// for auth types other than private_key_jwt we might still need a jwks if the server is returning
 			// encrypted id_tokens; extract one if it's there.
 			call(condition(ValidateClientJWKsPrivatePart.class)
@@ -334,7 +339,7 @@ public abstract class AbstractOIDCCServerTest extends AbstractRedirectServerTest
 
 	@VariantSetup(parameter = ClientAuthType.class, value = "private_key_jwt")
 	public void setupPrivateKeyJwt() {
-		profileStaticClientConfiguration = ConfigureStaticClientForPrivateKeyJwt.class;
+		profileStaticClientConfiguration = ConfigureStaticClient.class;
 		profileCompleteClientConfiguration = () -> new ConfigureClientForPrivateKeyJwt(serverSupportsDiscovery);
 		addTokenEndpointClientAuthentication = CreateJWTClientAuthenticationAssertionAndAddToTokenEndpointRequest.class;
 	}
@@ -741,5 +746,24 @@ public abstract class AbstractOIDCCServerTest extends AbstractRedirectServerTest
 
 	protected boolean isImplicitFlow() {
 		return !responseType.includesCode();
+	}
+
+	@Override
+	public Object handleHttp(String path, HttpServletRequest req, HttpServletResponse res, HttpSession session, JsonObject requestParts) {
+		if (path.equals("client1_jwks")) {
+			return handleJwksRequest();
+		} else {
+			return super.handleHttp(path, req, res, session, requestParts);
+		}
+	}
+
+	private Object handleJwksRequest() {
+		JsonObject clientPublicJwks = env.getObject("client_public_jwks");
+		if (clientPublicJwks == null) {
+			throw new TestFailureException(getId(), "jwks endpoint called before key exists - please wait for test to initialise before calling client jwks endpoint");
+		}
+		return ResponseEntity.ok()
+			.contentType(MediaType.APPLICATION_JSON)
+			.body(clientPublicJwks);
 	}
 }

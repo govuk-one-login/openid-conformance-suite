@@ -1,12 +1,19 @@
 package net.openid.conformance.openid;
 
+import com.google.gson.JsonObject;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import jakarta.servlet.http.HttpSession;
 import net.openid.conformance.condition.client.ExtractClientNameFromStoredConfig;
 import net.openid.conformance.condition.client.ExtractInitialAccessTokenFromStoredConfig;
 import net.openid.conformance.condition.client.GetStaticClient2Configuration;
 import net.openid.conformance.condition.client.StoreOriginalClient2Configuration;
+import net.openid.conformance.testmodule.TestFailureException;
 import net.openid.conformance.variant.ClientAuthType;
 import net.openid.conformance.variant.ClientRegistration;
 import net.openid.conformance.variant.VariantConfigurationFields;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 
 @VariantConfigurationFields(parameter = ClientAuthType.class, value = "client_secret_basic", configurationFields = {
 	"client2.client_secret"
@@ -108,5 +115,24 @@ public abstract class AbstractOIDCCMultipleClient extends AbstractOIDCCServerTes
 		env.unmapKey("client_jwks");
 		env.unmapKey("client_public_jwks");
 		env.unmapKey("mutual_tls_authentication");
+	}
+
+	@Override
+	public Object handleHttp(String path, HttpServletRequest req, HttpServletResponse res, HttpSession session, JsonObject requestParts) {
+		if (path.equals("client2_jwks")) {
+			return handleJwksRequest();
+		} else {
+			return super.handleHttp(path, req, res, session, requestParts);
+		}
+	}
+
+	private Object handleJwksRequest() {
+		JsonObject clientPublicJwks = env.getObject("client_public_jwks2");
+		if (clientPublicJwks == null) {
+			throw new TestFailureException(getId(), "jwks endpoint called before key exists - please wait for test to initialise before calling client jwks endpoint");
+		}
+		return ResponseEntity.ok()
+			.contentType(MediaType.APPLICATION_JSON)
+			.body(clientPublicJwks);
 	}
 }

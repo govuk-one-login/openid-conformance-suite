@@ -9,5 +9,6 @@ RUN apt-get update \
 		-keyout /etc/ssl/private/nginx-selfsigned.key \
 		-out /etc/ssl/certs/nginx-selfsigned.crt \
 		-subj "/CN=localhost" \
+        -addext "subjectAltName = DNS:host.docker.internal" \
 	&& apt-get clean
 COPY nginx-static.conf /etc/nginx/nginx.conf
